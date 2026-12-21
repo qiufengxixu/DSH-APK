@@ -4,7 +4,7 @@
 
 > 基于社区项目 [shanchuann/dsh-remote](https://github.com/shanchuann/dsh-remote)（MIT）做了本地功能增强。DSH Remote 是社区项目，非 DeepSeek 官方产品。
 
-**第一次使用？** 直接看 [安装说明](安装说明.md)：从装插件、装 App 到扫码连上电脑，一步步来。
+**第一次使用？** 直接看 [安装说明](安装说明.md)：从装插件、装 App 到扫码连上电脑，一步步来。想看分享文件夹里的完整原文（含每个版本改了什么、交付包清单），见 [安装说明（完整版）](安装说明-完整版.txt)。
 
 **当前版本**：App `0.5.24` · Host 插件 `0.3.48` ｜ 安装包（APK / tgz）放在本仓库的 **Releases** 页面
 
@@ -89,7 +89,7 @@
 | [系统架构](dsh-remote/docs/architecture.md) / [App 架构](dsh-remote/docs/app-architecture.md) | 模块划分与数据流 |
 | [Android 构建](dsh-remote/docs/build-android.md) | 构建环境、命令与签名说明 |
 | [验证记录](dsh-remote/docs/verification/README.md) | 各版本检查范围与结果 |
-| [交付说明 / 更新记录](dsh-remote/docs/release-notes.txt) | 各版本改了什么、交付包里有什么 |
+| [安装说明（完整版）](安装说明-完整版.txt) | 分享文件夹里安装说明的完整原文：各版本改了什么、交付包里有什么 |
 
 ## 开发与测试
 
@@ -113,5 +113,5 @@ npm --prefix dsh-remote/app test
 ## 致谢与许可
 
 - 上游项目：[shanchuann/dsh-remote](https://github.com/shanchuann/dsh-remote)，MIT 许可。
-- 本项目在其基础上增加了手机端问答、公网入口、语音输入、离线档案等功能，详见[交付说明 / 更新记录](dsh-remote/docs/release-notes.txt)。
+- 本项目在其基础上增加了手机端问答、公网入口、语音输入、离线档案等功能，详见[安装说明（完整版）](安装说明-完整版.txt)。
 - 许可证：[MIT](dsh-remote/LICENSE)。DSH Remote 是社区项目，非 DeepSeek 官方产品；DeepSeek 图标与文字标识来自项目内的品牌资源。
