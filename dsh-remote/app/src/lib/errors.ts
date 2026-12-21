@@ -37,6 +37,7 @@ const CODE_MESSAGES: Record<string, string> = {
   'approval-gone': '审批已过期或已在桌面端处理',
   'question-gone': '问题已过期或已在桌面端回答',
   'rate-limited': '请求过于频繁，请稍后再试',
+  'encrypted-request-rejected': '加密请求没有被电脑接受，请重试',
   internal: 'Host 内部错误',
   'not-found': '请求的内容不存在',
   'forbidden': 'DSH 未允许访问此文件',

@@ -214,6 +214,16 @@ function concatChunks(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
+/** Best-effort readable error from a plaintext 401 (before the session exists). */
+function plaintextErrorReason(text: string): string {
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: unknown } };
+    return typeof parsed?.error?.message === 'string' ? parsed.error.message : '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Decode the plaintext of a sealed JSON response / SSE event.
  * Plugins that negotiated `deflate` prefix big payloads: 0x00 = raw UTF-8 JSON,
@@ -414,8 +424,8 @@ export class RemoteClient {
    * 固定的 `/v1/e2e`，响应也是密文。没有明文 token 的降级路径。
    */
   private async send<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
-    const session = await this.ensureSecure();
-    const attempt = async (current: { id: string; key: Uint8Array }): Promise<{ done: true; value: T } | { done: false }> => {
+    let session = await this.ensureSecure();
+    const attempt = async (current: { id: string; key: Uint8Array }): Promise<{ done: true; value: T } | { done: false; reason: string }> => {
       const seq = ++this.phoneSeq;
       const [pathname, query] = splitPath(path);
       const envelope = {
@@ -443,7 +453,7 @@ export class RemoteClient {
       const payload = this.openResponse(current.key, text);
       if (payload === null) {
         // 电脑端不认这个会话了（重启 / 过期）：重新握手再试一次。
-        if (response.status === 401) return { done: false };
+        if (response.status === 401) return { done: false, reason: plaintextErrorReason(text) };
         if (response.status === 404 || response.status === 405 || response.status === 410) {
           throw new ApiError(response.status, 'upgrade-required', '电脑端插件太旧，请更新到 0.3.42 以上（需要端到端加密）');
         }
@@ -460,14 +470,36 @@ export class RemoteClient {
       }
       return { done: true, value: payload as T };
     };
-    let result = await attempt(session);
-    if (!result.done) {
+    let handshookAfterFailure = false;
+    for (;;) {
+      // Concurrent requests and image/file reads share one session and go over
+      // separate HTTP connections, so sequence numbers can arrive out of order.
+      // Old plugins reject that as "invalid encrypted request"; retry such a
+      // request on the same session with a new sequence number. The envelope was
+      // rejected before reaching the route, so a non-idempotent request is safe.
+      for (let reorderRetries = 0; reorderRetries <= 2; reorderRetries += 1) {
+        const result = await attempt(session);
+        if (result.done) return result.value;
+        if (/invalid encrypted request/i.test(result.reason)) continue;
+        if (handshookAfterFailure && /device revoked|missing or invalid device token|invalid device token/i.test(result.reason)) {
+          // The host accepted a fresh handshake, then revoked the device before
+          // this request reached it: this one is a real auth failure.
+          this.emit('unauthorized', undefined);
+          throw new ApiError(401, 'unauthorized', '认证已失效，请重新配对');
+        }
+        break;
+      }
+      if (handshookAfterFailure) {
+        // We got a fresh session and still could not get the request accepted.
+        // That is a transient transport/session race, not a bad pair token.
+        throw new ApiError(0, 'encrypted-request-rejected', '加密请求没有被电脑接受，请重试');
+      }
       // 只清掉这次失败用到的会话：并发请求可能已经换上了新的会话，别把新的也清了。
       if (this.secure === session) this.clearSecure();
-      result = await attempt(await this.ensureSecure());
+      // 真正的设备失效会在握手时抛错并发出 unauthorized；这里不提前报重新配对。
+      session = await this.ensureSecure();
+      handshookAfterFailure = true;
     }
-    if (!result.done) throw new ApiError(401, 'unauthorized', '认证已失效，请重新配对');
-    return result.value;
   }
 
   private openResponse(key: Uint8Array, text: string): unknown | null {

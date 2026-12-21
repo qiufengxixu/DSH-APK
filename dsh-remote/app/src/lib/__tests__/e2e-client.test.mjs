@@ -59,6 +59,68 @@ test('a session the host no longer knows is re-handshaken once and the request s
   assert.equal(e2eCalls, 2);
 });
 
+test('a reordered request rejected by an older host retries on the same session without re-pairing', async () => {
+  let handshakes = 0;
+  let e2eCalls = 0;
+  let unauthorized = 0;
+  const inner = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) });
+  const wrapped = wrapE2E(inner, { token: 'device-token' });
+  const client = new RemoteClient({
+    baseUrl: 'http://localhost:8790',
+    token: 'device-token',
+    deviceId: 'device-1',
+    fetchImpl: async (url, init) => {
+      const text = String(url);
+      if (text.endsWith('/v1/handshake')) handshakes += 1;
+      if (text.endsWith('/v1/e2e')) {
+        e2eCalls += 1;
+        // What plugin 0.3.48 returns when a lower sequence number arrives after
+        // a higher one: an expired session is NOT the problem.
+        if (e2eCalls === 1) {
+          return { ok: false, status: 401, text: async () => JSON.stringify({ error: { code: 'unauthorized', message: 'invalid encrypted request' } }) };
+        }
+      }
+      return wrapped(url, init);
+    },
+  });
+  client.on('unauthorized', () => { unauthorized += 1; });
+  assert.deepEqual(await client.host(), { ok: true });
+  assert.equal(handshakes, 1, 'the same encrypted session is still valid');
+  assert.equal(e2eCalls, 2);
+  assert.equal(unauthorized, 0);
+});
+
+test('repeated encrypted-request rejection is not reported as an invalid pairing', async () => {
+  let handshakes = 0;
+  let e2eCalls = 0;
+  const inner = async () => ({ ok: true, status: 200, text: async () => '{}' });
+  const wrapped = wrapE2E(inner, { token: 'device-token' });
+  const client = new RemoteClient({
+    baseUrl: 'http://localhost:8790',
+    token: 'device-token',
+    deviceId: 'device-1',
+    fetchImpl: async (url, init) => {
+      const text = String(url);
+      if (text.endsWith('/v1/handshake')) {
+        handshakes += 1;
+      }
+      if (text.endsWith('/v1/e2e')) {
+        e2eCalls += 1;
+        return { ok: false, status: 401, text: async () => JSON.stringify({ error: { code: 'unauthorized', message: 'invalid encrypted request' } }) };
+      }
+      return wrapped(url, init);
+    },
+  });
+  let unauthorized = 0;
+  client.on('unauthorized', () => { unauthorized += 1; });
+  await assert.rejects(client.host(), (error) => error.code === 'encrypted-request-rejected');
+  // Retried a few times on each session, then handshook once more; never told
+  // the user to pair again because the handshake itself kept succeeding.
+  assert.equal(handshakes, 2);
+  assert.equal(e2eCalls, 6);
+  assert.equal(unauthorized, 0);
+});
+
 test('a legacy device migrates with one bearer-authenticated handshake and then talks encrypted', async () => {
   const handshakes = [];
   const inner = async (url) => ({

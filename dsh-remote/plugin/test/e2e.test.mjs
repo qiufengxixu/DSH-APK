@@ -37,6 +37,23 @@ async function phone(baseUrl, paired) {
   return { call, key, sessionId: handshake.body.sessionId, seq: () => seq };
 }
 
+/** Send one chosen sequence number (for the concurrent-request ordering test). */
+async function sealedStatus(baseUrl, phoneClient, seq, path = "/v1/host") {
+  const ciphertext = b64uEncode(
+    seal(phoneClient.key, 0, seq, utf8(JSON.stringify({ m: "GET", p: path }))),
+  );
+  const response = await fetch(baseUrl + "/v1/e2e", {
+    method: "POST",
+    headers: {
+      "x-dsh-session": phoneClient.sessionId,
+      "x-dsh-seq": String(seq),
+      "content-type": "text/plain"
+    },
+    body: ciphertext
+  });
+  return response.status;
+}
+
 test("the encrypted channel round-trips an authenticated request", async () => {
   const harness = await startHarness();
   try {
@@ -93,6 +110,36 @@ test("a replayed or tampered encrypted request is rejected", async () => {
       body: envelope
     });
     assert.equal(unknown.status, 401);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("concurrent requests may arrive out of order, but accepted sequence numbers cannot be replayed", async () => {
+  const harness = await startHarness();
+  try {
+    const paired = await pairDevice(harness);
+    const client = await phone(harness.baseUrl, paired);
+    // Sequence 2 arrives first (e.g. a small status poll); sequence 1 was sent
+    // earlier but sits in flight on another HTTP connection. The host must
+    // decrypt both, not turn the reordered one into a bogus auth failure.
+    assert.equal(await sealedStatus(harness.baseUrl, client, 2), 200);
+    assert.equal(await sealedStatus(harness.baseUrl, client, 1), 200);
+    // Both accepted numbers stay burned, even with a newly sealed request.
+    assert.equal(await sealedStatus(harness.baseUrl, client, 1), 401);
+    assert.equal(await sealedStatus(harness.baseUrl, client, 2), 401);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a sequence number older than the reorder window is still rejected", async () => {
+  const harness = await startHarness();
+  try {
+    const paired = await pairDevice(harness);
+    const client = await phone(harness.baseUrl, paired);
+    assert.equal(await sealedStatus(harness.baseUrl, client, 10000), 200);
+    assert.equal(await sealedStatus(harness.baseUrl, client, 1), 401);
   } finally {
     await harness.close();
   }

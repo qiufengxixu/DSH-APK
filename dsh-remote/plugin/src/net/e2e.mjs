@@ -27,6 +27,19 @@ import {
 
 export const E2E_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_SESSIONS = 128;
+/**
+ * How far behind the highest accepted sequence an out-of-order request may be.
+ *
+ * The app sends ordinary REST calls and binary image/file reads concurrently.
+ * They travel over separate HTTP connections, so a request with a smaller
+ * sequence number can reach the host after a larger one. Accepting only
+ * strictly increasing seq turned that harmless reordering into a 401, which
+ * the app showed as "认证已失效，请重新配对" while the connection was fine.
+ *
+ * Accepted sequence numbers stay in `recvSeen`, so a replay of any of them is
+ * still rejected. Numbers older than this window are rejected as well.
+ */
+const REORDER_WINDOW = 1024;
 /** 明文超过这个大小才压缩（小消息压缩反而变大）。 */
 const COMPRESS_MIN_BYTES = 512;
 
@@ -113,6 +126,7 @@ export class E2ESessions {
       deflate: Array.isArray(input?.caps) && input.caps.includes("deflate"),
       sendSeq: 0,
       recvSeq: 0,
+      recvSeen: new Set(),
       expiresAt,
       createdAt: this.now()
     };
@@ -141,20 +155,32 @@ export class E2ESessions {
   }
 
   /**
-   * Decrypt one message from the phone. seq must be strictly greater than the
-   * last accepted one (replay protection) and is used as the nonce counter.
+   * Decrypt one message from the phone. seq is the nonce counter; a bounded
+   * out-of-order window is accepted because concurrent requests use separate
+   * HTTP connections, but every accepted number is remembered and a replay is
+   * still rejected.
    * @param {object} session
    * @param {number} seq
    * @param {string} data base64url ciphertext
    * @returns {Uint8Array|null}
    */
   openFromPhone(session, seq, data) {
-    if (!Number.isInteger(seq) || seq <= 0 || seq <= session.recvSeq) return null;
+    if (!Number.isInteger(seq) || seq <= 0) return null;
+    const seen = session.recvSeen ?? (session.recvSeen = new Set());
+    const lowest = Math.max(1, session.recvSeq - REORDER_WINDOW + 1);
+    if (seq < lowest || seen.has(seq)) return null;
     const bytes = b64uDecode(data);
     if (bytes === null) return null;
     const plaintext = open(session.key, 0, seq, bytes);
     if (plaintext === null) return null;
-    session.recvSeq = seq;
+    seen.add(seq);
+    if (seq > session.recvSeq) {
+      session.recvSeq = seq;
+      const cutoff = Math.max(1, session.recvSeq - REORDER_WINDOW + 1);
+      for (const accepted of seen) {
+        if (accepted < cutoff) seen.delete(accepted);
+      }
+    }
     return plaintext;
   }
 

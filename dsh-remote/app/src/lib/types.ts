@@ -21,6 +21,7 @@ export type ProtocolErrorCode =
   | 'approval-gone'
   | 'question-gone'
   | 'rate-limited'
+  | 'encrypted-request-rejected'
   | 'internal';
 
 /** Wire shape of an error response body. */
