@@ -32,6 +32,7 @@ import { PublicTunnel } from "./tunnel.mjs";
 import { loadOrCreateHostKey } from "../crypto/host-key.mjs";
 import { PairingRequestStore } from "../auth/pair-requests.mjs";
 import { E2ESessions } from "./e2e.mjs";
+import { createPluginUpdater } from "../update/updater.mjs";
 
 /** How often the pairing code is checked for expiry (it rotates itself). */
 const PAIRING_REFRESH_MS = 15000;
@@ -103,6 +104,18 @@ export async function createRemoteRuntime(options) {
   await devices.load();
 
   const pluginVersion = (await readPluginVersion(PLUGIN_ROOT)) || "0.1.0";
+  // Self-update: finds its own plugin directory from the running module
+  // (import.meta.url), so custom install locations still update in place.
+  const updater = settings.updater ?? createPluginUpdater({
+    pluginRoot: typeof settings.pluginRoot === "string" ? settings.pluginRoot : PLUGIN_ROOT,
+    dataDir: paths.dir,
+    currentVersion: pluginVersion,
+    repo: config.updateRepo,
+    enabled: config.autoUpdate,
+    logger,
+    now,
+    fetchImpl: settings.updateFetch
+  });
   const state = {
     listening: false,
     port: config.port,
@@ -152,6 +165,7 @@ export async function createRemoteRuntime(options) {
   });
   service.hostKeyProvider = () => hostKey.publicKeyText;
   service.e2eSessions = e2eSessions;
+  service.updateProvider = () => updater.snapshot();
 
   // Optional reverse proxy to a host-local dashboard (WorkBuddy's wb-proxy by
   // default). Undefined when config.panelUrl is disabled, which also clears the
@@ -261,6 +275,8 @@ export async function createRemoteRuntime(options) {
       })),
       // 待电脑确认的配对请求（设置页 / 配对页轮询后显示「允许 / 拒绝」）
       pairingRequests: pairingRequests.listPending(),
+      // Plugin self-update status (checked every few hours; restart DSH to apply).
+      update: updater.snapshot(),
       qrSvg: qrSvg(uri, { cellSize: 6, margin: 4, scalable: true }),
       serverTime: now()
     };
@@ -337,6 +353,8 @@ export async function createRemoteRuntime(options) {
     http,
     pluginVersion,
     protocolVersion: PROTOCOL_VERSION,
+    /** Background self-updater (start it from the plugin entry after ready). */
+    updater,
     /** Extra download roots from config.allowReadPaths (see DshBridge). */
     readRoots: config.allowReadPaths,
     /** @returns {object|null} */
@@ -496,6 +514,7 @@ export async function createRemoteRuntime(options) {
         state.timer = null;
       }
       refreshArtifactsHook = null;
+      updater.stop();
       state.listening = false;
       await state.refreshChain;
       await tunnel.stop().catch((error) => logger.warn("dsh remote: stopping the public entry failed: " + (error?.message ?? error)));

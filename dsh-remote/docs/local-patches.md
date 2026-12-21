@@ -6351,6 +6351,36 @@ deflate 压缩补偿。
   里过时的 0.1.24 下载句也一并去掉。以后发版不需要再改这些文档。
 - 用该脚本发布 **v0.5.26**（App 0.5.26 + 插件 0.3.49）。
 
+### 14.189 插件 0.3.50：插件自动检测更新、自动下载并写回当前安装目录
+
+用户要求：插件自己检测新版本、下载并更新，用户只需重启 DSH；要考虑各人插件安装位置不同。
+
+- 新增 `plugin/src/update/updater.mjs`：
+  - 插件目录在运行时由 `import.meta.url`（`PLUGIN_ROOT`）得出，不写死路径；无论是 DSH 插件页装的
+    `node_modules/dsh-remote-harness`、`install.mjs` 装的 `<DSH_HOME>/plugins/dsh-remote`，还是手动解压的位置，
+    都会更新正在加载的那一份。
+  - 每 6 小时检查一次 `https://api.github.com/repos/<updateRepo>/releases/latest`（默认
+    `qiufengxixu/DSH-APK`，首次启动延迟 30 秒；上次检查时间存 `<dataDir>/update-check.json`，
+    频繁重启也不会反复查）；发现比当前版本新的 `dsh-remote-harness-<版本>.tgz` 就下载。
+  - 校验：下载的 tgz 必须与同 Release 的 `SHA256SUMS.txt` 中对应 SHA-256 一致；解压用 Node 内置 zlib
+    手写的 tar 解析（拒绝越界路径，支持 pax/GNU 长文件名），再核对包内 `package.json` 的 name 与 version。
+  - 更新：只覆盖新包里存在的文件，保留同目录下的运行数据（`pairing.json`、`devices.json`、
+    `host-key.json` 等）；写前备份，任一文件写入失败自动回滚并报错（常见原因：目录无写权限）。
+  - 写好后状态变为 `restart-required`，当前进程继续用旧模块，**重启 DSH 后生效**。
+- 配置（`plugin/src/state/config.mjs`）：新增 `autoUpdate`（默认 `true`，`false` 关闭）与
+  `updateRepo`（默认 `qiufengxixu/DSH-APK`）；`plugin/README.md` 配置表已补。
+- 状态与展示：`/v1/health`、`/v1/host`、DSH 设置页的 `/dsh-remote/state` 都新增 `update` 字段
+  （`enabled / currentVersion / latestVersion / available / state / message / checkedAt / restartRequired`）；
+  DSH 设置页页脚（`plugin/client/index.js`）显示“正在检查更新… / 正在下载插件更新… / 已更新到 x，重启 DSH 后生效 /
+  插件已是最新 / 更新检查失败，稍后自动重试”。手机 App 暂不展示（只读不认识的字段会被忽略）。
+- 入口接线：`createRemoteRuntime` 创建 updater 并挂到 `runtime.updater`；`plugin/src/index.mjs` 在
+  `runtime.start()` 成功后调用 `runtime.updater.start()`；`runtime.stop()` 清理定时器。测试里
+  `createRemoteRuntime` 不会自动联网，只有真实插件入口才会启动定时检查。
+- 版本：`plugin/package.json` 0.3.49 → **0.3.50**。
+- 测试：新增 `plugin/test/updater.test.mjs` 7 个用例（更新成功并保留数据文件、校验失败不动原文件、
+  同版本不下载、失败只报状态不抛错、开关关闭、tar 越界路径拒绝、版本比较/校验和解析）；插件测试
+  **267/267** 通过。
+
 ## 15. 已知限制
 
 - 中断后重试仍失败时，App 只重试 3 次；缓存里的 `dsh-download-part-*` 会留着等同一 URL 再续（目前没有按时间清理）。

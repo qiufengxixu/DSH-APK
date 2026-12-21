@@ -31,6 +31,8 @@ test("config normalization applies defaults and rejects nonsense", () => {
     tailscalePath: undefined,
     allowReadPaths: [],
     cloudflaredAutoDownload: true,
+    autoUpdate: true,
+    updateRepo: "qiufengxixu/DSH-APK",
     snapshotMessages: 100
   });
   assert.equal(normalizeConfig({ tailscalePath: "  D:\\Tailscale\\tailscale.exe  " }).tailscalePath,

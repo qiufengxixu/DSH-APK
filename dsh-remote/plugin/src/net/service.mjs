@@ -387,6 +387,8 @@ export class RemoteService {
       publicUrl: typeof this.publicUrlProvider === "function" ? this.publicUrlProvider() : null,
       tunnel: typeof this.tunnelProvider === "function" ? this.tunnelProvider() : null,
       compatibility: host.compatibility,
+      /** Self-update status; null on older plugins. */
+      update: typeof this.updateProvider === "function" ? this.updateProvider() : null,
       time: this.now()
     };
   }
@@ -499,6 +501,8 @@ export class RemoteService {
       tailscaleUrl: typeof this.tailscaleUrlProvider === "function" ? this.tailscaleUrlProvider() : null,
       publicUrl: typeof this.publicUrlProvider === "function" ? this.publicUrlProvider() : null,
       compatibility: host.compatibility,
+      /** Self-update status; null on older plugins. */
+      update: typeof this.updateProvider === "function" ? this.updateProvider() : null,
       // Only answered to an authenticated device: a LAN address is a private
       // detail, and this response also travels through public tunnels.
       lanUrls: typeof this.lanUrlsProvider === "function" ? this.lanUrlsProvider() : [],

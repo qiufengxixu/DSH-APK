@@ -24,7 +24,11 @@ export const DEFAULT_CONFIG = Object.freeze({
   /** "none" | "static" | "cloudflare" — how the listener reaches the internet. */
   tunnel: "none",
   /** Host-local dashboard the phone can open through /v1/panel ("" disables it). */
-  panelUrl: "http://127.0.0.1:8788"
+  panelUrl: "http://127.0.0.1:8788",
+  /** Check GitHub Releases and self-update the plugin; restart DSH to apply. */
+  autoUpdate: true,
+  /** GitHub repository whose Releases carry the plugin package. */
+  updateRepo: "qiufengxixu/DSH-APK"
 });
 
 /** Accepted values for config.tunnel. */
@@ -168,6 +172,10 @@ export function normalizeConfig(raw) {
     // Downloading cloudflared is on by default; set false on air-gapped hosts and
     // point DSH_REMOTE_CLOUDFLARED (or config.tunnel: "static") at a local copy.
     cloudflaredAutoDownload: source.cloudflaredAutoDownload !== false,
+    // Self-update is on by default; turn it off on machines that must not
+    // reach GitHub or should be updated manually.
+    autoUpdate: source.autoUpdate !== false,
+    updateRepo: optionalString(source.updateRepo) ?? DEFAULT_CONFIG.updateRepo,
     snapshotMessages: parsePositive(source.snapshotMessages, 100, 'snapshotMessages')
   };
 }

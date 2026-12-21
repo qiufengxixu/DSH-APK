@@ -104,6 +104,16 @@ window.__ModuleLoader__.load({
       :is(.light, [data-theme="light"]) .dsh-remote-pair-card { background: #fff; color: #1a1c1f; }
     `;
 
+    function updateLabel(update) {
+      if (!update || typeof update !== "object" || update.enabled === false) return "";
+      if (update.state === "checking") return "正在检查更新…";
+      if (update.state === "downloading") return "正在下载插件更新…";
+      if (update.state === "restart-required") return "已更新到 " + (update.latestVersion || "新版本") + "，重启 DSH 后生效";
+      if (update.state === "up-to-date") return "插件已是最新";
+      if (update.state === "error") return "更新检查失败，稍后自动重试";
+      return "";
+    }
+
     function qrDataUri(svg) {
       if (typeof svg !== "string" || svg.length === 0) return null;
       try {
@@ -457,6 +467,8 @@ window.__ModuleLoader__.load({
           h("span", null, "插件 ", data.pluginVersion),
           " ",
           h("span", null, "Host ", data.hostName),
+          updateLabel(data.update) ? " " : null,
+          updateLabel(data.update) ? h("span", null, updateLabel(data.update)) : null,
         ),
       );
     }

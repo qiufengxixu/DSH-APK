@@ -76,6 +76,8 @@ node plugin/scripts/uninstall.mjs --yes
 | `logLevel` | `info` | `debug`、`info`、`warn`、`error` 或 `silent` |
 | `dshHome` | 自动解析 | DSH 数据根目录 |
 | `dataDir` | 自动解析 | 插件数据目录 |
+| `autoUpdate` | `true` | 定期检查 GitHub Releases 里的新插件包并自动更新（写回当前插件目录，重启 DSH 生效）；`false` 关闭 |
+| `updateRepo` | `qiufengxixu/DSH-APK` | 从哪个 GitHub 仓库的 Releases 检查插件更新 |
 
 配对信息写入插件数据目录中的 `pairing.json`、`pairing.png` 和 `pairing.txt`。默认目录为 `<DSH_HOME>/plugins/dsh-remote`。
 

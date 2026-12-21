@@ -42,6 +42,9 @@ export function apply(ctx, config) {
       await bridge.init();
       if (disposed) return;
       await runtime.start();
+      // Self-update checks run in the background; a newer plugin is written to
+      // the directory currently loaded (wherever it is) and applies on restart.
+      runtime.updater?.start?.();
     })().catch((error) => {
       runtime?.logger?.error?.("dsh remote: failed to start: " + (error?.message ?? error));
     });
