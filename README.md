@@ -8,7 +8,7 @@
 
 **第一次使用？** 直接看 [安装说明](安装说明.md)：从装插件、装 App 到扫码连上电脑，一步步来。
 
-**当前版本**：App `0.5.25` · Host 插件 `0.3.48` ｜ 安装包（APK / tgz）放在本仓库的 **Releases** 页面
+**版本与下载**：安装包（APK / 插件 tgz）和校验值都在本仓库的 **[Releases](https://github.com/qiufengxixu/DSH-APK/releases)** 页面，以最新一版为准。
 
 ## 界面示例
 
@@ -41,7 +41,7 @@
 ## 快速开始
 
 1. **电脑装插件**：DSH 桌面端 →「插件 → 添加插件 → 安装第三方插件」→ 输入 `dsh-remote-harness` 或选 `.tgz` 文件 → 装好后**重启 DSH**。
-2. **手机装 App**：下载并安装 `dsh-remote-0.5.25.apk`（覆盖安装即可，同一签名不用卸载）。
+2. **手机装 App**：从 Releases 下载最新的 `dsh-remote-<版本>.apk` 并安装（覆盖安装即可，同一签名不用卸载）。
 3. **打开远程控制**：电脑 DSH →「设置 → 远程控制」→ 看到二维码和 6 位配对码。
 4. **手机扫码连接**：也可以在 App 里手动填 `http://<电脑局域网 IP>:8790` + 配对码；电脑端确认后即可使用。
 
@@ -111,6 +111,7 @@ npm --prefix dsh-remote/app test
 
 - 仓库只保存源码与文档：`node_modules`、`.build`、`dist`、`*.apk`、`*.tgz`、备份目录与缓存都已通过 `.gitignore` 排除。
 - 安装包计划通过 GitHub Releases 发布，避免每次发版都把仓库变大。
+- 发布新版本：把新构建的 `dsh-remote-<版本>.apk` 和 `dsh-remote-harness-<版本>.tgz` 放到项目根目录后，运行 `node dsh-remote/tools/dev/publish-release.mjs`——会自动识别最新版本、生成 `SHA256SUMS.txt`，创建或更新对应的 GitHub Release 并上传附件（加 `--dry-run` 可先预览）。
 - 文档中的邮箱、电脑用户名、内网/Tailscale 地址与设备名已替换为占位符；含旧二维码/配对码的验证截图未纳入仓库。
 
 ## 致谢与许可

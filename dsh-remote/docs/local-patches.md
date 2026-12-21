@@ -6335,7 +6335,21 @@ deflate 压缩补偿。
   上一版插件目录备份为 `.dsh-remote-harness-0.3.48.bak`。
 - 本轮手机没有连上 adb，因此 0.5.26 未在真机复测；协议层乱序/重放已由
   Node HTTP 测试和 App 客户端测试覆盖。插件修复已在运行中的电脑端生效。
-- 本轮没有执行 git commit/push，也没有覆盖 GitHub Release。
+- 用户在本地执行了 git commit/push（`e470d75`）；未覆盖 GitHub Release，随后由 14.188 的发布脚本补发 v0.5.26。
+
+### 14.188 发布自动化：publish-release.mjs + 文档不再写死版本号
+
+- 新增 `dsh-remote/tools/dev/publish-release.mjs`：自动挑项目根目录里版本号最大的
+  `dsh-remote-<版本>.apk`，读 `dsh-remote/plugin/package.json` 的版本找对应的
+  `dsh-remote-harness-<版本>.tgz`（不存在时自动 `npm pack`），生成 `SHA256SUMS.txt`，
+  再用本机 `git credential fill` 的凭据调用 GitHub API：tag 为 `v<App版本>`，不存在就
+  创建 Release，已存在就更新说明；同名附件先删后传，保证上传的是最新文件。
+  `--dry-run` 只打印计划。
+- 文档去版本化：`README.md` / `安装说明.md` / `安装说明-AI版.md` 不再写死“当前版本
+  0.5.25 / 插件 0.3.48”等，改为“以 Releases 页面最新一版为准”，文件名写成
+  `dsh-remote-<版本>.apk` / `dsh-remote-harness-<版本>.tgz`；`dsh-remote/README.md`
+  里过时的 0.1.24 下载句也一并去掉。以后发版不需要再改这些文档。
+- 用该脚本发布 **v0.5.26**（App 0.5.26 + 插件 0.3.49）。
 
 ## 15. 已知限制
 

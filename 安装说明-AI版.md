@@ -2,7 +2,7 @@
 
 > **这是给 AI 助手看的执行清单**（命令、校验、验收、排障、回滚）。普通用户请直接看 [安装说明](安装说明.md)。
 >
-> 适用版本：App **0.5.25**（versionCode 236，arm64-v8a）· Host 插件 **0.3.48**
+> 适用对象：App（`dsh-remote-<版本>.apk`，Android 8.0+，arm64-v8a）与 Host 插件（`dsh-remote-harness-<版本>.tgz`）。实际版本号以 Releases 最新一版和 `dsh-remote/plugin/package.json` 为准。
 
 ## 1. 执行约定
 
@@ -21,12 +21,12 @@
 
 ## 3. 下载、校验与解压（Releases 附件）
 
-从仓库 Releases 下载三项：`dsh-remote-0.5.25.apk`、`dsh-remote-harness-0.3.48.tgz`、`SHA256SUMS.txt`。
+从仓库 Releases 最新一版下载三项：`dsh-remote-<版本>.apk`、`dsh-remote-harness-<版本>.tgz`、`SHA256SUMS.txt`（以页面上的实际文件名为准）。
 
 ```powershell
 # Windows：核对 SHA-256（应与 SHA256SUMS.txt 中两行一致）
-certutil -hashfile dsh-remote-0.5.25.apk SHA256
-certutil -hashfile dsh-remote-harness-0.3.48.tgz SHA256
+certutil -hashfile dsh-remote-<版本>.apk SHA256
+certutil -hashfile dsh-remote-harness-<版本>.tgz SHA256
 ```
 
 ```bash
@@ -38,7 +38,7 @@ shasum -a 256 -c SHA256SUMS.txt   # 文件与 SHA256SUMS.txt 放同一目录
 
 ```bash
 mkdir -p dsh-remote-plugin
-tar -xzf dsh-remote-harness-0.3.48.tgz -C dsh-remote-plugin --strip-components=1
+tar -xzf dsh-remote-harness-<版本>.tgz -C dsh-remote-plugin --strip-components=1
 ```
 
 ## 4. 安装插件
@@ -60,7 +60,7 @@ node plugin/scripts/install.mjs --yes              # 应用：复制到 <DSH_HOM
 重启 DSH 后逐项确认：
 
 ```bash
-curl http://127.0.0.1:8790/v1/health        # 期望 "ok": true、pluginVersion: "0.3.48"
+curl http://127.0.0.1:8790/v1/health        # 期望 "ok": true、pluginVersion 与所装插件版本一致
 node plugin/scripts/pair-cli.mjs --json      # 读取 <DSH_HOME>/plugins/dsh-remote/pairing.json
 ```
 
@@ -96,13 +96,13 @@ App 默认按「局域网 → 公网 → Tailscale」顺序尝试；只配一条
 
 ## 9. 验收清单
 
-- [ ] `GET /v1/health` 返回 `ok:true`、`pluginVersion` 为 `0.3.48`
+- [ ] `GET /v1/health` 返回 `ok:true`、`pluginVersion` 与所装插件版本一致
 - [ ] 插件出现在 DSH 插件列表/设置页，重启后仍生效
 - [ ] 手机扫码或配对码连接成功，电脑端确认过
 - [ ] 手机能看到项目和会话，打开对话有历史消息
 - [ ] 手机发一条消息能收到流式回复
 - [ ] 防火墙只允许可信网段访问 8790（或仅通过 Tailscale/隧道访问）
-- [ ] App 版本 `0.5.25` 与插件 `0.3.48` 对应
+- [ ] App 与插件是同一个 Releases 里的最新版
 
 ## 10. 排障
 
@@ -113,7 +113,7 @@ App 默认按「局域网 → 公网 → Tailscale」顺序尝试；只配一条
 | 配对码错误/过期 | 配对码 10 分钟过期，配对成功即轮换；重新看电脑页面；连续输错会短暂锁定 |
 | 扫码后连不上 | 二维码里的地址手机是否可达（不要在手机用 `127.0.0.1`）；同一 Wi-Fi；防火墙规则；必要时重新配对 |
 | 离开家就离线 | 需要公网入口（樱花 frp）或 Tailscale，见第 8 节 |
-| App 提示版本/能力缺失 | 核对 App `0.5.25`、插件 `0.3.48`；旧插件不会显示新功能 |
+| App 提示版本/能力缺失 | 核对 App 与插件是否为 Releases 最新一版；旧插件不会显示新功能 |
 | 语音不可用 | 手机 App 内「设置 → 本地语音输入」下载约 241 MB 模型 |
 
 ## 11. 卸载 / 回滚
