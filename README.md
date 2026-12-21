@@ -4,6 +4,8 @@
 
 > 基于社区项目 [shanchuann/dsh-remote](https://github.com/shanchuann/dsh-remote)（MIT）做了本地功能增强。DSH Remote 是社区项目，非 DeepSeek 官方产品。本项目是开源项目，采用 **MIT 许可证**（见 [LICENSE](LICENSE)）。
 
+**本地修改与维护**：qiufengxixu（秋风夕许） · GitHub：<https://github.com/qiufengxixu>
+
 **第一次使用？** 直接看 [安装说明](安装说明.md)：从装插件、装 App 到扫码连上电脑，一步步来。
 
 **当前版本**：App `0.5.24` · Host 插件 `0.3.48` ｜ 安装包（APK / tgz）放在本仓库的 **Releases** 页面

@@ -16,7 +16,6 @@ import { DownloadSettingsSection } from '../components/chat/download-settings';
 import { DownloadHistorySection } from '../components/chat/download-history';
 import { Button } from '../components/button';
 import { AppButton } from '../components/common/app-button';
-import { ATTRIBUTION } from '../components/common/attribution';
 import { ConnectionBadge } from '../components/common/connection-badge';
 import { ErrorBanner } from '../components/common/error-banner';
 import { BackIcon, ChevronRightIcon, PowerIcon, RefreshIcon, ScanIcon, ShareIcon } from '../components/common/icons';
@@ -834,9 +833,6 @@ export default function SettingsScreen() {
             <Text className="text-[11px] text-muted">
               按上面顺序自动选，连上就停；都在同一网络时不会出网。
             </Text>
-          </View>
-          <View className="mt-3 items-center border-t border-border pt-3">
-            <Text className="text-[11px] font-medium text-foreground">{ATTRIBUTION}</Text>
           </View>
         </SectionCard>
       </ScrollView>

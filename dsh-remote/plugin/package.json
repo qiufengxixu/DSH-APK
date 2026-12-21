@@ -8,6 +8,12 @@
     "name": "shanchuann",
     "url": "https://github.com/shanchuann"
   },
+  "contributors": [
+    {
+      "name": "qiufengxixu（秋风夕许）",
+      "url": "https://github.com/qiufengxixu"
+    }
+  ],
   "homepage": "https://github.com/shanchuann/dsh-remote#readme",
   "repository": {
     "type": "git",

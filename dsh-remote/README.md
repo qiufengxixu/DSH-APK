@@ -174,4 +174,4 @@ dsh-remote/
 
 ## 许可证
 
-[MIT](LICENSE) © shanchuann。DSH Remote 是社区项目，非 DeepSeek 官方产品。DeepSeek 图标与文字标识来自仓库内的品牌资源。
+[MIT](LICENSE) © 2026 shanchuann；本地修改与维护 © 2026 qiufengxixu（秋风夕许）。DSH Remote 是社区项目，非 DeepSeek 官方产品。DeepSeek 图标与文字标识来自仓库内的品牌资源。

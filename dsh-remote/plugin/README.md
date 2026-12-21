@@ -100,4 +100,4 @@ npm pack ./plugin --dry-run
 
 ## 许可证
 
-[MIT](https://github.com/shanchuann/dsh-remote/blob/main/LICENSE) © shanchuann。DSH Remote 是社区项目，非 DeepSeek 官方产品。
+[MIT](https://github.com/shanchuann/dsh-remote/blob/main/LICENSE) © 2026 shanchuann；本地修改与维护 © 2026 qiufengxixu（秋风夕许）。DSH Remote 是社区项目，非 DeepSeek 官方产品。

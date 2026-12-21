@@ -1,6 +1,7 @@
 {
   "name": "app",
   "version": "1.0.0",
+  "author": "qiufengxixu（秋风夕许）",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
