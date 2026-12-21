@@ -6267,6 +6267,28 @@ deflate 压缩补偿。
 - 根目录、`DSH-分享`、`_stage`、`dsh-remote/dist` 只留 0.5.24 APK + 0.3.48 tgz；
   两份 `SHA256SUMS.txt`、`说明.txt` / `安装说明.txt` 与 `版本备份/说明.md` 已同步。
 
+### 14.186 App 0.5.25：移除设置页底部署名（单独打包）
+
+- 按用户要求删除「设置 → 关于」卡片末尾的署名行：删掉
+  `app/src/components/common/attribution.tsx`，并移除 `settings.tsx` 里的 import 与显示块；
+  全仓库不再出现原署名文案（`local-patches.md` 14.36 的说明也改写为“已移除”）。
+- 署名补齐：根目录、`dsh-remote/`、`dsh-remote/plugin/` 的 LICENSE 在上游
+  `Copyright (c) 2026 shanchuann` 之后加 `Copyright (c) 2026 qiufengxixu（秋风夕许）`；
+  根 README 增加「本地修改与维护」；`dsh-remote/README.md`、`plugin/README.md`
+  许可证行、`plugin/package.json`（contributors）、`app/package.json`（author）
+  都补上本地修改者署名，上游作者信息全部保留。
+- 构建（JS-only 改动，不重编原生）：`expo export --platform android` 生成新 bundle
+  （6,430,340 B）→ `tools/dev/patch-apk.ps1` 基于 0.5.24 APK 替换 bundle 并升版本，
+  `-KeepAbis arm64-v8a`。
+- 验证：App `tsc --noEmit` 0、`expo lint` 0、测试 749/749；插件测试 258/258；
+  APK entries 1322、只含 arm64-v8a、证书 `A8552AC1…DC952` 与 0.5.24 相同（可覆盖安装）；
+  bundle 内已无原署名文案，也无个人路径。
+- 产物：APK **0.5.25**，75,895,898 B，SHA-256
+  `9B99B09120F37022C39A64EC93D0B8399AFF21603C77C33122AF7204F28B4BDE`，
+  versionCode **236** / versionName 0.5.25，config 0.5.25 / 236。
+  插件仍为 **0.3.48**（未改）。已上传 GitHub Release v0.5.25（APK + 插件 tgz +
+  SHA256SUMS），README / 安装说明 / 安装说明-AI版 的版本号已同步。
+
 ## 15. 已知限制
 
 - 中断后重试仍失败时，App 只重试 3 次；缓存里的 `dsh-download-part-*` 会留着等同一 URL 再续（目前没有按时间清理）。

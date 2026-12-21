@@ -2,7 +2,7 @@
 
 > **这是给 AI 助手看的执行清单**（命令、校验、验收、排障、回滚）。普通用户请直接看 [安装说明](安装说明.md)。
 >
-> 适用版本：App **0.5.24**（versionCode 235，arm64-v8a）· Host 插件 **0.3.48**
+> 适用版本：App **0.5.25**（versionCode 236，arm64-v8a）· Host 插件 **0.3.48**
 
 ## 1. 执行约定
 
@@ -21,11 +21,11 @@
 
 ## 3. 下载、校验与解压（Releases 附件）
 
-从仓库 Releases 下载三项：`dsh-remote-0.5.24.apk`、`dsh-remote-harness-0.3.48.tgz`、`SHA256SUMS.txt`。
+从仓库 Releases 下载三项：`dsh-remote-0.5.25.apk`、`dsh-remote-harness-0.3.48.tgz`、`SHA256SUMS.txt`。
 
 ```powershell
 # Windows：核对 SHA-256（应与 SHA256SUMS.txt 中两行一致）
-certutil -hashfile dsh-remote-0.5.24.apk SHA256
+certutil -hashfile dsh-remote-0.5.25.apk SHA256
 certutil -hashfile dsh-remote-harness-0.3.48.tgz SHA256
 ```
 
@@ -102,7 +102,7 @@ App 默认按「局域网 → 公网 → Tailscale」顺序尝试；只配一条
 - [ ] 手机能看到项目和会话，打开对话有历史消息
 - [ ] 手机发一条消息能收到流式回复
 - [ ] 防火墙只允许可信网段访问 8790（或仅通过 Tailscale/隧道访问）
-- [ ] App 版本 `0.5.24` 与插件 `0.3.48` 对应
+- [ ] App 版本 `0.5.25` 与插件 `0.3.48` 对应
 
 ## 10. 排障
 
@@ -113,7 +113,7 @@ App 默认按「局域网 → 公网 → Tailscale」顺序尝试；只配一条
 | 配对码错误/过期 | 配对码 10 分钟过期，配对成功即轮换；重新看电脑页面；连续输错会短暂锁定 |
 | 扫码后连不上 | 二维码里的地址手机是否可达（不要在手机用 `127.0.0.1`）；同一 Wi-Fi；防火墙规则；必要时重新配对 |
 | 离开家就离线 | 需要公网入口（樱花 frp）或 Tailscale，见第 8 节 |
-| App 提示版本/能力缺失 | 核对 App `0.5.24`、插件 `0.3.48`；旧插件不会显示新功能 |
+| App 提示版本/能力缺失 | 核对 App `0.5.25`、插件 `0.3.48`；旧插件不会显示新功能 |
 | 语音不可用 | 手机 App 内「设置 → 本地语音输入」下载约 241 MB 模型 |
 
 ## 11. 卸载 / 回滚
