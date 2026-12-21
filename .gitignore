@@ -1,0 +1,64 @@
+# ============================================================
+# DSH-APK 上传仓库忽略规则
+# 原则：只上传源码与文档；依赖、构建产物、安装包、备份、日志缓存都不进 Git。
+# ============================================================
+
+# 依赖
+node_modules/
+**/node_modules/
+
+# 构建输出与缓存
+.build/
+**/.build/
+dist/
+**/dist/
+dist-export/
+**/dist-export/
+.expo/
+**/.expo/
+**/.scratch/
+*.tsbuildinfo
+.npm-check/
+.metro-health-check*
+*.log
+*.bak
+*.err
+.DS_Store
+Thumbs.db
+
+# 安装包与压缩包（以后放进 GitHub Releases，不进 Git）
+*.apk
+*.aab
+*.tgz
+*.ipa
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# 根目录的本地产物（不上传）
+/DSH-分享/
+/_stage/
+/版本备份/
+/说明.txt
+/SHA256SUMS.txt
+/DSH Remote 连接方式对比.xlsx
+
+# 仅本机使用的规则与本机脚本（不上传）
+**/AGENTS.md
+/dsh-remote/.tools/
+/dsh-remote/.github/
+/dsh-remote/tools/verify/.*
+/dsh-remote/tools/verify/apk-*/
+/dsh-remote/tools/bin/
+
+# 原生语音模块的构建/测试缓存
+/dsh-remote/app/modules/dsh-voice/android/build/
+/dsh-remote/app/modules/dsh-voice/android/maven/
+/dsh-remote/app/modules/dsh-voice/android/src/androidTest/assets/
+
+# 验证截图（含旧二维码、内网地址、设备名）不进 Git
+/dsh-remote/docs/verification/screenshots/

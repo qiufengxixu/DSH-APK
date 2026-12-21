@@ -1,0 +1,53 @@
+# dependencies
+node_modules/
+app/node_modules/
+tools/**/node_modules/
+
+# build output
+dist-export/
+app/android/
+app/ios/
+app/.expo/
+plugin/*.tgz
+.npm-check/
+*.tsbuildinfo
+
+# local test / runtime state
+.recon/
+.testhome/
+*.log
+*.bak
+
+# verification temp artifacts
+tools/verify/.*
+tools/verify/apk-*/
+docs/verification/apk-icons/
+
+# release binaries (attached to GitHub Releases instead)
+dist/*.apk
+dist/*.tgz
+!dist/.gitkeep
+
+# OS
+.DS_Store
+Thumbs.db
+
+*.err
+
+.node-shim/
+
+.release-notes-*.md
+
+tools/bin/
+.recon*/
+.edge-*/
+
+.recon*
+
+.pw-test/
+.recon-client/
+
+# Reproducible native speech dependency and isolated recognition fixtures
+app/modules/dsh-voice/android/maven/
+app/modules/dsh-voice/android/build/
+app/modules/dsh-voice/android/src/androidTest/assets/
