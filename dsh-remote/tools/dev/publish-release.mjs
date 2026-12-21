@@ -208,6 +208,17 @@ const uploads = [
   { name: 'SHA256SUMS.txt', file: sumsFile },
 ];
 
+// 清掉旧版本的附件（例如同一 Release 里上次上传的旧版插件 tgz），只留本次要上传的。
+const firstAssets = await github(`/repos/${owner}/${repo}/releases/${release.id}/assets?per_page=100`);
+const keepNames = new Set(uploads.map((item) => item.name));
+for (const asset of firstAssets) {
+  const isOurFamily = /^dsh-remote-.*\.apk$/.test(asset.name) || /^dsh-remote-harness-.*\.tgz$/.test(asset.name);
+  if (!keepNames.has(asset.name) && (isOurFamily || asset.name === 'SHA256SUMS.txt')) {
+    await github(`/repos/${owner}/${repo}/releases/assets/${asset.id}`, { method: 'DELETE' });
+    console.log(`  · 删除旧版本附件：${asset.name}`);
+  }
+}
+
 async function deleteAssetIfExists(name) {
   const assets = await github(`/repos/${owner}/${repo}/releases/${release.id}/assets?per_page=100`);
   for (const asset of assets) {

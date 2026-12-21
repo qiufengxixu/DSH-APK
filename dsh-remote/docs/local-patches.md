@@ -6343,8 +6343,8 @@ deflate 压缩补偿。
   `dsh-remote-<版本>.apk`，读 `dsh-remote/plugin/package.json` 的版本找对应的
   `dsh-remote-harness-<版本>.tgz`（不存在时自动 `npm pack`），生成 `SHA256SUMS.txt`，
   再用本机 `git credential fill` 的凭据调用 GitHub API：tag 为 `v<App版本>`，不存在就
-  创建 Release，已存在就更新说明；同名附件先删后传，保证上传的是最新文件。
-  `--dry-run` 只打印计划。
+  创建 Release，已存在就更新说明；同名附件先删后传，其他版本的旧 APK/插件 tgz 附件也
+  会删掉，保证 Release 里只留最新文件。`--dry-run` 只打印计划。
 - 文档去版本化：`README.md` / `安装说明.md` / `安装说明-AI版.md` 不再写死“当前版本
   0.5.25 / 插件 0.3.48”等，改为“以 Releases 页面最新一版为准”，文件名写成
   `dsh-remote-<版本>.apk` / `dsh-remote-harness-<版本>.tgz`；`dsh-remote/README.md`
@@ -6380,6 +6380,10 @@ deflate 压缩补偿。
 - 测试：新增 `plugin/test/updater.test.mjs` 7 个用例（更新成功并保留数据文件、校验失败不动原文件、
   同版本不下载、失败只报状态不抛错、开关关闭、tar 越界路径拒绝、版本比较/校验和解析）；插件测试
   **267/267** 通过。
+- 发布：`plugin/package.json` 0.3.50 打包进 `dsh-remote-harness-0.3.50.tgz`，由
+  `tools/dev/publish-release.mjs` 更新 Release **v0.5.26**（App 0.5.26 + 插件 0.3.50）；发布脚本
+  同时改为清掉同一 Release 里旧版本的 APK/插件附件。已用真实 GitHub Release 做端到端验证：
+  模拟 0.3.49 的自定义安装目录自动升级到 0.3.50，同目录运行数据 `devices.json` 保留。
 
 ## 15. 已知限制
 
