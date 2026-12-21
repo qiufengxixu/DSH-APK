@@ -68,6 +68,8 @@
 .
 ├── README.md                项目介绍（本文件）
 ├── 安装说明.md              给第一次使用的人看的安装与连接步骤
+├── 安装说明-AI版.md         给 AI 助手看的执行清单（命令 / 校验 / 验收 / 排障）
+├── 安装说明-完整版.txt       分享文件夹里的交付包说明原文（含版本历史）
 └── dsh-remote/              项目主目录
     ├── app/                 Android App（React Native / Expo / TypeScript）
     ├── plugin/              Host 插件（运行在 DSH 进程内，Node.js，无第三方运行时依赖）
@@ -82,6 +84,7 @@
 | 文档 | 内容 |
 |---|---|
 | [安装说明](安装说明.md) | 从零安装插件与 App、配对连接、常见问题 |
+| [安装说明 · AI 版](安装说明-AI版.md) | 给 AI 助手看的执行清单：命令、校验、验收、排障、卸载回滚 |
 | [项目详细说明](dsh-remote/README.md) | 功能清单、连接细节、开发与验证 |
 | [界面示例](dsh-remote/docs/screenshots.md) | 主要页面与操作说明 |
 | [远程访问](dsh-remote/docs/remote-access.md) | 各连接路线速度、安全风险与加固、Tailscale 配置排查 |
