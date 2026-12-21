@@ -115,4 +115,4 @@ npm --prefix dsh-remote/app test
 
 - 上游项目：[shanchuann/dsh-remote](https://github.com/shanchuann/dsh-remote)，MIT 许可。
 - 本项目在其基础上增加了手机端问答、公网入口、语音输入、离线档案等功能，详见 [dsh-remote/docs](dsh-remote/docs) 下的文档。
-- 许可证：[MIT](LICENSE)（根目录 `LICENSE`；上游版权归 shanchuann 所有，本地修改同样以 MIT 许可发布）。DSH Remote 是社区项目，非 DeepSeek 官方产品；DeepSeek 图标与文字标识来自项目内的品牌资源。
+- 许可证：[MIT](LICENSE)（根目录 `LICENSE`；版权声明：上游部分 © 2026 shanchuann，本地修改部分 © 2026 qiufengxixu）。DSH Remote 是社区项目，非 DeepSeek 官方产品；DeepSeek 图标与文字标识来自项目内的品牌资源。
