@@ -95,6 +95,9 @@ test('fetchLatestRelease calls the GitHub API and returns the parsed release', a
   let seen;
   const info = await core.fetchLatestRelease('0.5.27', {
     fetchImpl: async (url, init) => {
+      if (url !== 'https://api.github.com/repos/qiufengxixu/dsh-remote-alt/releases/latest') {
+        return { ok: false, status: 404, text: async () => '' };
+      }
       seen = { url, init };
       return { ok: true, status: 200, text: async () => JSON.stringify(RELEASE) };
     },
@@ -123,8 +126,9 @@ test('a check persists the result, throttles automatic checks, and dismissal sti
   const { load, store } = storageLoader();
   const update = load('app-update');
   let calls = 0;
-  const fetchImpl = async () => {
-    calls += 1;
+  const apiUrl = 'https://api.github.com/repos/qiufengxixu/dsh-remote-alt/releases/latest';
+  const fetchImpl = async (url) => {
+    if (url === apiUrl) calls += 1;
     return { ok: true, status: 200, text: async () => JSON.stringify(RELEASE) };
   };
 
@@ -166,7 +170,11 @@ test('a failed check is reported and throttled, without losing the last good res
   const update = load('app-update');
   await update.hydrateAppUpdate('0.5.27');
   let calls = 0;
-  const bad = async () => { calls += 1; throw new Error('offline'); };
+  const apiUrl = 'https://api.github.com/repos/qiufengxixu/dsh-remote-alt/releases/latest';
+  const bad = async (url) => {
+    if (url === apiUrl) calls += 1;
+    throw new Error('offline');
+  };
   await update.checkAppUpdate('0.5.27', { fetchImpl: bad });
   const state = update.getAppUpdateState();
   assert.equal(state.status, 'error');
@@ -182,8 +190,9 @@ test('concurrent checks share one request', async () => {
   let calls = 0;
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
-  const fetchImpl = async () => {
-    calls += 1;
+  const apiUrl = 'https://api.github.com/repos/qiufengxixu/dsh-remote-alt/releases/latest';
+  const fetchImpl = async (url) => {
+    if (url === apiUrl) calls += 1;
     await gate;
     return { ok: true, status: 200, text: async () => JSON.stringify(RELEASE) };
   };
@@ -193,4 +202,48 @@ test('concurrent checks share one request', async () => {
   await Promise.all([first, second]);
   assert.equal(calls, 1);
   assert.equal(update.getAppUpdateState().available, true);
+});
+
+test('a blocked GitHub API falls back to a mirror and proxies the links', async () => {
+  const core = storageLoader().load('app-update-core');
+  const apiUrl = 'https://api.github.com/repos/qiufengxixu/dsh-remote-alt/releases/latest';
+  const mirrorApi = 'https://gh-proxy.com/' + apiUrl;
+  const info = await core.fetchLatestRelease('0.5.27', {
+    fetchImpl: async (url) => {
+      if (url === apiUrl) return { ok: false, status: 403, text: async () => '' };
+      if (url === mirrorApi) return { ok: true, status: 200, text: async () => JSON.stringify(RELEASE) };
+      return { ok: false, status: 404, text: async () => '' };
+    },
+  });
+  assert.equal(info.available, true);
+  assert.equal(info.latestVersion, '0.5.30');
+  assert.match(info.apk?.url ?? '', /^https:\/\/gh-proxy\.com\/https:\/\/github\.com\//);
+  assert.match(info.releaseUrl, /^https:\/\/gh-proxy\.com\/https:\/\/github\.com\//);
+});
+
+test('when the API is unreachable, the release page and expanded assets are parsed', async () => {
+  const core = storageLoader().load('app-update-core');
+  const pageUrl = 'https://github.com/qiufengxixu/dsh-remote-alt/releases/latest';
+  const assetsUrl = 'https://github.com/qiufengxixu/dsh-remote-alt/releases/expanded_assets/v0.5.30';
+  const info = await core.fetchLatestRelease('0.5.27', {
+    fetchImpl: async (url) => {
+      if (url.includes('api.github.com')) return { ok: false, status: 403, text: async () => '' };
+      if (url === pageUrl) {
+        return { ok: true, status: 200, text: async () => '<a href="/qiufengxixu/dsh-remote-alt/releases/tag/v0.5.30">v0.5.30</a>' };
+      }
+      if (url === assetsUrl) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            '<a href="/qiufengxixu/dsh-remote-alt/releases/download/v0.5.30/dsh-remote-0.5.30.apk">apk</a>',
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    },
+  });
+  assert.equal(info.available, true);
+  assert.equal(info.latestVersion, '0.5.30');
+  assert.equal(info.apk?.name, 'dsh-remote-0.5.30.apk');
+  assert.match(info.apk?.url ?? '', /releases\/download\/v0\.5\.30\/dsh-remote-0\.5\.30\.apk$/);
 });

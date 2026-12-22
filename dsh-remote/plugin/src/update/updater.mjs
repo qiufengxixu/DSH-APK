@@ -32,6 +32,11 @@ const PACKAGE_NAME = "dsh-remote-harness";
 const ASSET_PATTERN = /^dsh-remote-harness-(\d+\.\d+\.\d+)\.tgz$/;
 const MAX_PACKAGE_BYTES = 32 * 1024 * 1024;
 const API_HEADERS = { Accept: "application/vnd.github+json" };
+/**
+ * GitHub 在国内经常连不上（api.github.com 超时/403）。直接地址失败后依次试这些
+ * GitHub 加速前缀；它们只是把同一路径转发给 github.com，校验值仍然由本地比对。
+ */
+const MIRROR_PREFIXES = ["https://gh-proxy.com/", "https://ghproxy.net/", "https://ghfast.top/"];
 
 function parseVersion(value) {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(value ?? ""));
@@ -252,19 +257,66 @@ export function createPluginUpdater(options) {
     return buffer;
   }
 
+  /** 直接地址失败后走加速镜像；任何一次成功就返回。 */
+  async function fetchBytesAny(url, timeoutMs) {
+    let lastError = null;
+    for (const candidate of [url, ...MIRROR_PREFIXES.map((prefix) => prefix + url)]) {
+      try {
+        return await fetchBytes(candidate, timeoutMs);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError ?? new Error("下载失败");
+  }
+
+  /**
+   * 查最新 Release。优先 GitHub API（直连 → 镜像），都失败再抓 Releases 页面
+   * （直连 → 镜像）+ expanded_assets 片段解析附件；国内 API 被限流时仍能更新。
+   */
+  async function fetchReleaseInfo() {
+    try {
+      const raw = await fetchBytesAny("https://api.github.com/repos/" + repo + "/releases/latest", 15000);
+      const release = JSON.parse(raw.toString("utf8"));
+      const assets = Array.isArray(release?.assets) ? release.assets : [];
+      if (assets.length > 0) return { assets };
+    } catch {
+      // API 不通：继续走页面解析。
+    }
+    const pageUrl = "https://github.com/" + repo + "/releases/latest";
+    const page = (await fetchBytesAny(pageUrl, 12000)).toString("utf8");
+    const tagMatch = /\/releases\/tag\/(v?\d+\.\d+\.\d+)/.exec(page);
+    if (tagMatch === null) throw new Error("找不到最新 Release 的版本号");
+    const tag = tagMatch[1];
+    const assetsUrl = "https://github.com/" + repo + "/releases/expanded_assets/" + tag;
+    const html = (await fetchBytesAny(assetsUrl, 12000)).toString("utf8");
+    const assets = [];
+    const linkPattern = /href="([^"]*\/releases\/download\/[^"]*\/([^"/]+))"/g;
+    let match;
+    while ((match = linkPattern.exec(html)) !== null) {
+      const href = match[1];
+      const name = match[2];
+      if (!name.endsWith(".tgz") && name !== "SHA256SUMS.txt") continue;
+      const url = href.startsWith("http") ? href : "https://github.com" + (href.startsWith("/") ? "" : "/") + href;
+      assets.push({ name, browser_download_url: url });
+    }
+    if (assets.length === 0) throw new Error("Release 页面里没有找到插件包");
+    return { assets };
+  }
+
   async function downloadAndApply(assets, asset) {
     status.state = "downloading";
     let expected = null;
     const sumsAsset = assets.find((item) => item?.name === "SHA256SUMS.txt" && typeof item.browser_download_url === "string");
     if (sumsAsset !== undefined) {
       try {
-        const sums = parseChecksums((await fetchBytes(sumsAsset.browser_download_url, 15000)).toString("utf8"));
+        const sums = parseChecksums((await fetchBytesAny(sumsAsset.browser_download_url, 15000)).toString("utf8"));
         expected = sums.get(asset.name) ?? null;
       } catch (error) {
         logger?.warn?.("dsh remote: 读取 SHA256SUMS.txt 失败：" + (error?.message ?? error));
       }
     }
-    const tgz = await fetchBytes(asset.browser_download_url, 60000);
+    const tgz = await fetchBytesAny(asset.browser_download_url, 60000);
     if (expected !== null && sha256Hex(tgz) !== expected) {
       throw new Error("插件包校验失败（SHA-256 不一致）");
     }
@@ -300,10 +352,7 @@ export function createPluginUpdater(options) {
       status.state = "checking";
       status.message = "";
       try {
-        const release = JSON.parse(
-          (await fetchBytes("https://api.github.com/repos/" + repo + "/releases/latest", 15000)).toString("utf8"),
-        );
-        const assets = Array.isArray(release?.assets) ? release.assets : [];
+        const { assets } = await fetchReleaseInfo();
         const candidates = [];
         for (const asset of assets) {
           const match = ASSET_PATTERN.exec(String(asset?.name ?? ""));

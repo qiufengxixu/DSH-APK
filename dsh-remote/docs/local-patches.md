@@ -13,7 +13,7 @@
 2. 更新 `D:\AI项目\DSH-APK\SHA256SUMS.txt`：新哈希 + 这一版做了什么。
 3. 更新 `D:\AI项目\DSH-APK\说明.txt`：版本号、这一版改了什么、回滚目录（版本备份\ 里那 3 个）。
 4. **同步 `DSH-分享\`**（2026-12-05 用户要求恢复）：换 APK、删旧 APK、**更新 `DSH-分享\SHA256SUMS.txt`**、**把 `说明.txt` 覆盖成 `DSH-分享\安装说明.txt`**。安装说明里的连法推荐必须保持：**同一局域网 → 局域网直连；不在同一局域网 → 樱花 frp；Tailscale 只作备选**，同时保留「只配一条也能用」的选择空间（0.4.13 起文档按「连接方式怎么选 / 基础安装 / 可选线路 A·B·C / 验收 / 常见问题 / 卸载」组织）。
-5. 本文档追加一节（编号接着往下，当前 14.193）。
+5. 本文档追加一节（编号接着往下，当前 14.195）。
 6. 用 `present` 把 APK 交给用户（不贴网页链接）。
 7. 交付前自检：两份 `SHA256SUMS.txt` 都能对上、`说明.txt`/`安装说明.txt` 无 BOM（用 UTF-8 无 BOM 写，别用 `Set-Content`）。
 
@@ -6494,6 +6494,48 @@ deflate 压缩补偿。
   通道；切到别的电脑时仍只用开始时绑定的那台，不借用新电脑的通道。
 - 重新打包 App **0.5.28**（仍是 versionCode 239，不换版本号）：含仓库改名后的更新地址、
   设置里「检查更新」按钮与「更新」同行靠右、以及上面的下载通道重试修复。
+
+### 14.194 国内网络也能检测更新：App 更新检测与插件 0.3.51 都加 GitHub 镜像/页面回退
+
+用户 2026-12-22 问：国内连不上 GitHub 时，设置里的检测更新和电脑端插件还能不能检测到。
+实测本机直连 `api.github.com` 返回 403（限流/受限），但 `https://gh-proxy.com/` 代理
+API 返回 200，`github.com/.../releases/latest` 与 `expanded_assets` 页面也能直接打开。
+
+- App（`app/src/lib/app-update-core.ts`）：
+  - JSON API 候选并行请求：直连 `api.github.com` + 镜像前缀（`gh-proxy.com`、
+    `ghproxy.net`、`ghfast.top`、`ghproxy.cc`），谁先成功用谁；通过镜像拿到的 APK / Release
+    链接也改写成镜像链接，浏览器里同样能打开。
+  - API 全部失败时，抓 `github.com/<repo>/releases/latest` 页面（直连 + 镜像并行），解析
+    tag 后再抓 `releases/expanded_assets/<tag>` 找 APK 直链；没有 APK 也至少给出新版本号。
+  - 单个请求 8 秒超时；全部失败才报「检查失败」。
+- 插件（`plugin/src/update/updater.mjs`）：
+  - 新增 `fetchBytesAny`：直接地址失败后依次走镜像前缀（gh-proxy.com / ghproxy.net / ghfast.top）；
+    API、SHA256SUMS、tgz 下载都适用。
+  - 新增 `fetchReleaseInfo`：API（直连 + 镜像）都失败时抓 Releases 页面 + expanded_assets
+    解析插件包链接；校验值仍由本地 SHA-256 比对。
+  - 版本：`plugin/package.json` 0.3.50 → **0.3.51**（旧版插件本身没有回退逻辑，需要先手动
+    装一次 0.3.51 并重启 DSH，之后才能在国内自动更新）。
+- 测试：App 新增 2 例（API 403 走镜像并改写链接、API 不可用走页面解析），**769/769** 通过；
+  插件新增 2 例（镜像回退、页面回退），**269/269** 通过；`tsc --noEmit`、`expo lint` 均通过。
+- 产物（不换版本号）：
+  - App **0.5.28**（versionCode 239）重新打包，SHA-256
+    `B0F8737D7D177118E80C304D1D5237131D32C7DA46CC60CBFCB8E7C4276A5B9F`。
+  - 插件 **0.3.51**：`dsh-remote-harness-0.3.51.tgz`（207,719 B），SHA-256
+    `4678383F4C3195CFDFFF26B7EA6C27AAC413ABAED4ACF204DA08A4ABE29178DB`。
+- 本机 desktop profile 已安装并运行插件 0.3.51（`/v1/health` 的 `pluginVersion` 已确认），
+  实际调用插件的 `checkNow()` 能通过镜像拿到最新 Release（当前 0.3.50，0.3.51 显示已是最新）。
+
+### 14.195 App 0.5.29：正常更新版本号
+
+用户 2026-12-22：App 版本号正常更新一下（0.5.28 已经发布过，不能继续复用）。
+
+- App **0.5.29**（versionCode **240**）；内容与上一版 0.5.28 的最终构建相同（多电脑数据隔离、
+  设置里的更新检测 + 国内镜像回退、下载通道重试修复、仓库名 dsh-remote-alt）。
+- APK：`dsh-remote-0.5.29.apk`，75,969,626 B，SHA-256
+  `89B36BFE1C9830C00418392CCB79A43149264C982542781AE7ACAA1186E02A7C`；
+  清单/config versionName 0.5.29、versionCode 240，entries 1322，v2 签名，
+  证书 `A8552AC1…DC952`。
+- 插件无改动（仍 0.3.51）。
 
 ## 15. 已知限制
 

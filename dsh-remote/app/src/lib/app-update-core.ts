@@ -12,6 +12,16 @@
 export const APP_UPDATE_REPO = 'qiufengxixu/dsh-remote-alt';
 export const APP_UPDATE_API_URL = 'https://api.github.com/repos/' + APP_UPDATE_REPO + '/releases/latest';
 export const APP_UPDATE_RELEASE_PAGE = 'https://github.com/' + APP_UPDATE_REPO + '/releases/latest';
+/**
+ * 国内网络经常连不上 api.github.com。直接地址失败时，用这些 GitHub 加速前缀
+ * 访问同一路径（只读取公开的 Release 信息，不发送任何凭证）。
+ */
+export const APP_UPDATE_MIRROR_PREFIXES = [
+  'https://gh-proxy.com/',
+  'https://ghproxy.net/',
+  'https://ghfast.top/',
+  'https://ghproxy.cc/',
+];
 /** 自动检查间隔（和插件一样 6 小时；手动检查不受限制）。 */
 export const APP_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -106,26 +116,22 @@ export function readLatestRelease(release: unknown, currentVersion: unknown): La
 export interface FetchReleaseOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  mirrors?: string[];
 }
 
-/** 向 GitHub 查询最新 Release。失败时抛出带中文说明的 Error。 */
-export async function fetchLatestRelease(
-  currentVersion: unknown,
-  options: FetchReleaseOptions = {},
-): Promise<LatestReleaseInfo> {
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchImpl !== 'function') throw new Error('当前环境无法访问网络');
-  const timeoutMs = options.timeoutMs ?? 12_000;
+async function requestText(
+  url: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  headers: Record<string, string>,
+): Promise<{ text: string; url?: string }> {
   const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
   const timer = controller === undefined
     ? undefined
     : setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(APP_UPDATE_API_URL, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'dsh-remote-app/' + String(currentVersion ?? '0.0.0'),
-      },
+    const response = await fetchImpl(url, {
+      headers,
       ...(controller === undefined ? {} : { signal: controller.signal }),
     });
     if (response === null || typeof response !== 'object') throw new Error('GitHub 没有响应');
@@ -137,13 +143,7 @@ export async function fetchLatestRelease(
     let text = '';
     if (typeof response.text === 'function') text = await response.text();
     else if (typeof response.json === 'function') text = JSON.stringify(await response.json());
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error('GitHub 返回的内容无法解析');
-    }
-    return readLatestRelease(parsed, currentVersion);
+    return { text, ...(typeof response.url === 'string' && response.url.length > 0 ? { url: response.url } : {}) };
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw new Error('检查更新超时');
     if (error instanceof Error) throw error;
@@ -151,4 +151,131 @@ export async function fetchLatestRelease(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/** 并行尝试多个地址，返回最先成功的结果；全部失败才抛错。 */
+function anySuccess<T>(tasks: Promise<T>[]): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (tasks.length === 0) {
+      reject(new Error('没有可用的更新地址'));
+      return;
+    }
+    let pending = tasks.length;
+    let lastError: unknown;
+    for (const task of tasks) {
+      task.then(resolve, (error) => {
+        lastError = error;
+        pending -= 1;
+        if (pending === 0) reject(lastError instanceof Error ? lastError : new Error(String(lastError)));
+      });
+    }
+  });
+}
+
+/** 通过镜像拿到 API 结果时，把 GitHub 链接也换成镜像链接（浏览器里同样能开）。 */
+function proxyInfo(info: LatestReleaseInfo, mirror: string): LatestReleaseInfo {
+  const proxy = (url: string): string =>
+    /^https:\/\/github\.com\//i.test(url) ? mirror + url : url;
+  return {
+    ...info,
+    ...(info.apk === undefined ? {} : { apk: { ...info.apk, url: proxy(info.apk.url) } }),
+    releaseUrl: proxy(info.releaseUrl),
+  };
+}
+
+/** 从 release 页面（或其 expanded_assets 片段）里找 APK 链接。 */
+export function pickApkFromHtml(html: string, mirror?: string): AppUpdateAsset | undefined {
+  const pattern = /href="([^"]*\/releases\/download\/[^"]*\/dsh-remote-(\d+\.\d+\.\d+)\.apk)"/g;
+  let best: AppUpdateAsset | undefined;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(html)) !== null) {
+    const version = match[2]!;
+    let url = match[1]!;
+    if (!/^https?:\/\//i.test(url)) url = 'https://github.com' + (url.startsWith('/') ? '' : '/') + url;
+    if (mirror !== undefined && /^https:\/\/github\.com\//i.test(url)) url = mirror + url;
+    const candidate: AppUpdateAsset = { version, name: 'dsh-remote-' + version + '.apk', url };
+    if (best === undefined || compareVersions(candidate.version, best.version) > 0) best = candidate;
+  }
+  return best;
+}
+
+function tagFromHtml(html: string, finalUrl?: string): string | undefined {
+  const fromUrl = finalUrl === undefined ? null : /\/releases\/tag\/(v?\d+\.\d+\.\d+)/.exec(finalUrl);
+  if (fromUrl !== null) return fromUrl[1];
+  const fromHtml = /\/releases\/tag\/(v?\d+\.\d+\.\d+)/.exec(html);
+  return fromHtml === null ? undefined : fromHtml[1];
+}
+
+/**
+ * 向 GitHub 查询最新 Release。失败时抛出带中文说明的 Error。
+ *
+ * 国内环境：先并行试 GitHub API（直连 + 加速镜像）；API 都不通时再抓 Releases
+ * 页面（直连 + 镜像）并解析 expanded_assets 里的 APK 链接。全部失败才报错。
+ */
+export async function fetchLatestRelease(
+  currentVersion: unknown,
+  options: FetchReleaseOptions = {},
+): Promise<LatestReleaseInfo> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== 'function') throw new Error('当前环境无法访问网络');
+  const timeoutMs = options.timeoutMs ?? 8_000;
+  const mirrors = options.mirrors ?? APP_UPDATE_MIRROR_PREFIXES;
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'dsh-remote-app/' + String(currentVersion ?? '0.0.0'),
+  };
+  const pageHeaders = { ...headers, Accept: 'text/html' };
+  let lastError: unknown;
+
+  // 1) JSON API：直连 + 镜像并行，谁先成功用谁。
+  try {
+    const apiUrls = [APP_UPDATE_API_URL, ...mirrors.map((mirror) => mirror + APP_UPDATE_API_URL)];
+    return await anySuccess(apiUrls.map((url, index) => (async () => {
+      const { text } = await requestText(url, fetchImpl, timeoutMs, headers);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error('GitHub 返回的内容无法解析');
+      }
+      const info = readLatestRelease(parsed, currentVersion);
+      if (info.latestVersion === undefined) throw new Error('Release 里没有版本号');
+      return index === 0 ? info : proxyInfo(info, mirrors[index - 1]!);
+    })()));
+  } catch (error) {
+    lastError = error;
+  }
+
+  // 2) Releases 页面：直连 + 镜像并行；再从 expanded_assets 里取 APK 链接。
+  try {
+    const pageUrls = [APP_UPDATE_RELEASE_PAGE, ...mirrors.map((mirror) => mirror + APP_UPDATE_RELEASE_PAGE)];
+    return await anySuccess(pageUrls.map((url, index) => (async () => {
+      const mirror = index === 0 ? undefined : mirrors[index - 1]!;
+      const page = await requestText(url, fetchImpl, timeoutMs, pageHeaders);
+      const tag = tagFromHtml(page.text, page.url);
+      if (tag === undefined) throw new Error('发布页里没有版本号');
+      const assetsUrl = 'https://github.com/' + APP_UPDATE_REPO + '/releases/expanded_assets/' + tag;
+      const assetUrls = [assetsUrl, ...mirrors.map((prefix) => prefix + assetsUrl)];
+      let assetsHtml = '';
+      try {
+        assetsHtml = await anySuccess(assetUrls.map((assetUrl) =>
+          requestText(assetUrl, fetchImpl, timeoutMs, pageHeaders).then((result) => result.text)));
+      } catch {
+        // 没有附件片段也至少能给出新版本号。
+      }
+      const apk = pickApkFromHtml(assetsHtml, mirror);
+      const latestVersion = apk?.version ?? tag.replace(/^v/, '');
+      const releaseUrl = 'https://github.com/' + APP_UPDATE_REPO + '/releases/tag/' + tag;
+      return {
+        latestVersion,
+        available: compareVersions(latestVersion, currentVersion) > 0,
+        ...(apk === undefined ? {} : { apk }),
+        releaseUrl: mirror === undefined ? releaseUrl : mirror + releaseUrl,
+      } satisfies LatestReleaseInfo;
+    })()));
+  } catch (error) {
+    lastError = error;
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('检查更新失败');
 }
