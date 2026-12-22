@@ -25,6 +25,9 @@ export function AppUpdateSetting() {
   const latest = state.latestVersion;
   const available = state.available && latest !== undefined;
   const ignored = available && state.dismissedVersion === latest;
+  // 「暂不更新」后整个更新操作行都收起：只保留状态文字（有新版 …（已忽略））和
+  // 右边的「检查更新」。之前只藏了「暂不更新」，「去更新」还留在下面。
+  const showUpdate = available && !ignored;
 
   // 打开设置页时如果已经超过自动检查间隔，顺手查一次（不阻塞界面）。
   useEffect(() => {
@@ -65,7 +68,7 @@ export function AppUpdateSetting() {
       {state.status === 'error' && state.error ? (
         <Text className="mt-1 text-[11px] leading-4 text-muted">{state.error}</Text>
       ) : null}
-      {available ? (
+      {showUpdate ? (
         <View className="mt-2 flex-row items-center gap-2">
           <Pressable
             accessibilityRole="button"
@@ -76,17 +79,15 @@ export function AppUpdateSetting() {
           >
             <Text className="text-[12px] font-medium text-primary">去更新</Text>
           </Pressable>
-          {!ignored ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="暂不更新"
-              hitSlop={6}
-              onPress={() => dismissAppUpdate()}
-              className="rounded-full px-2 py-1 active:opacity-60"
-            >
-              <Text className="text-[12px] text-muted">暂不更新</Text>
-            </Pressable>
-          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="暂不更新"
+            hitSlop={6}
+            onPress={() => dismissAppUpdate()}
+            className="rounded-full px-2 py-1 active:opacity-60"
+          >
+            <Text className="text-[12px] text-muted">暂不更新</Text>
+          </Pressable>
         </View>
       ) : null}
     </View>
