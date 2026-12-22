@@ -8,8 +8,8 @@
  *
  * 自动识别：
  *   - App 版本：项目根目录里版本号最大的 `dsh-remote-<x.y.z>.apk`
- *   - 插件版本：`dsh-remote/plugin/package.json` 的 version
- *     对应 `dsh-remote-harness-<version>.tgz` 不存在时会自动 npm pack 生成
+ *   - 插件：总是从当前 `dsh-remote/plugin` 源码重新 npm pack，
+ *     版本取 `dsh-remote/plugin/package.json` 的 version
  *   - Release：tag 为 `v<App 版本>`；已存在则更新说明并替换同名附件，不存在则新建
  *   - 校验文件：自动生成 SHA256SUMS.txt 一并上传
  *
@@ -86,17 +86,18 @@ const appVersion = apk.version;
 const pluginPackage = JSON.parse(readFileSync(join(ROOT, 'dsh-remote/plugin/package.json'), 'utf8'));
 const pluginVersion = pluginPackage.version;
 const tgzName = `dsh-remote-harness-${pluginVersion}.tgz`;
-const tgzFile = join(ROOT, tgzName);
+const packDir = mkdtempSync(join(tmpdir(), 'dsh-publish-pack-'));
+const tgzFile = join(packDir, tgzName);
+// Clean up even when fail()/process.exit() runs.
+process.on('exit', () => rmSync(packDir, { recursive: true, force: true }));
 
-if (!existsSync(tgzFile)) {
-  console.log(`· 未找到 ${tgzName}，正在执行 npm pack 生成…`);
-  try {
-    execSync(`npm pack ./dsh-remote/plugin --pack-destination "${ROOT}"`, { cwd: ROOT, stdio: 'inherit' });
-  } catch {
-    fail(`打包插件失败：请手动运行 npm pack ./dsh-remote/plugin --pack-destination . 后再试。`);
-  }
-  if (!existsSync(tgzFile)) fail(`npm pack 之后仍找不到 ${tgzFile}。`);
+console.log(`· 正在从当前插件源码重新打包 ${tgzName}…`);
+try {
+  execSync(`npm pack ./dsh-remote/plugin --pack-destination "${packDir}"`, { cwd: ROOT, stdio: 'inherit' });
+} catch {
+  fail('打包插件失败：请确认 npm 可用，并手动运行 npm pack ./dsh-remote/plugin 后再试。');
 }
+if (!existsSync(tgzFile)) fail(`npm pack 之后仍找不到 ${tgzFile}。`);
 
 const tag = `v${appVersion}`;
 const apkName = apk.name;
@@ -131,7 +132,7 @@ const releaseBody = [
 
 console.log(`· 仓库：${ownerRepo}`);
 console.log(`· App 版本：${appVersion}（${apkName}，${readFileSync(apk.file).length} 字节）`);
-console.log(`· 插件版本：${pluginVersion}（${tgzName}）`);
+console.log(`· 插件版本：${pluginVersion}（${tgzName}，已从当前源码重新打包）`);
 console.log(`· Release：${tag}（${releaseName}）`);
 
 if (DRY_RUN) {
@@ -253,6 +254,7 @@ try {
   }
 } finally {
   rmSync(work, { recursive: true, force: true });
+  rmSync(packDir, { recursive: true, force: true });
 }
 
 console.log(`\n完成：https://github.com/${owner}/${repo}/releases/tag/${tag}`);

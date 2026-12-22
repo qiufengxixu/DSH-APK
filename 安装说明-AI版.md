@@ -43,7 +43,7 @@ tar -xzf dsh-remote-harness-<版本>.tgz -C dsh-remote-plugin --strip-components
 
 ## 4. 安装插件
 
-> 插件 0.3.50 起默认开启自动更新：运行期间每 6 小时检查 GitHub Releases，发现新版自动下载、按 SHA256SUMS.txt 校验并写回当前插件目录（重启 DSH 生效）。`config.autoUpdate: false` 可关闭；`/v1/health` 与 `/v1/host` 的 `update` 字段可查看状态。
+> 插件默认开启自动更新：运行期间每 6 小时检查 GitHub Releases，发现新版自动下载、按 SHA256SUMS.txt 校验并写回当前插件目录（重启 DSH 生效）。`config.autoUpdate: false` 可关闭；`/v1/health` 与 `/v1/host` 的 `update` 字段可查看状态。
 
 **方式 A（普通用户推荐）：** DSH 桌面端 →「插件 → 添加插件 → 安装第三方插件」→ 输入 `dsh-remote-harness`（npm 官方源）或用下载的 `.tgz` 完整路径 → 安装后**重启 DSH**。Electron 管理的 `desktop` profile 用这个入口。
 
