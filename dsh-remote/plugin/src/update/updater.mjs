@@ -23,7 +23,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 /** GitHub repository whose Releases carry the plugin package. */
-export const DEFAULT_UPDATE_REPO = "qiufengxixu/DSH-APK";
+export const DEFAULT_UPDATE_REPO = "qiufengxixu/dsh-remote-alt";
 /** Check every six hours while DSH stays open. */
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** Wait a little after start-up so the listener comes up first. */

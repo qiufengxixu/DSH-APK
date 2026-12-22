@@ -2,13 +2,13 @@
 
 **在 Android 手机上继续电脑上的 DeepSeek Harness（DSH）会话**：按项目浏览对话、查看流式回复与工具结果、在手机上审批工具请求、回答桌面端的提问，还能用手机本地语音输入。
 
-> 基于社区项目 [shanchuann/dsh-remote](https://github.com/shanchuann/dsh-remote)（MIT）做了本地功能增强。DSH Remote 是社区项目，非 DeepSeek 官方产品。本项目是开源项目，采用 **MIT 许可证**（见 [LICENSE](LICENSE)）。
+> 基于社区项目 [shanchuann/dsh-remote](https://github.com/shanchuann/dsh-remote)（MIT）做了本地修改，是 DSH Remote 的一个替代版本（alternative），不是升级版或官方版。DSH Remote 是社区项目，非 DeepSeek 官方产品。本项目是开源项目，采用 **MIT 许可证**（见 [LICENSE](LICENSE)）。
 
 **本地修改与维护**：qiufengxixu（秋风夕许） · GitHub：<https://github.com/qiufengxixu>
 
 **第一次使用？** 直接看 [安装说明](安装说明.md)：从装插件、装 App 到扫码连上电脑，一步步来。
 
-**版本与下载**：安装包（APK / 插件 tgz）和校验值都在本仓库的 **[Releases](https://github.com/qiufengxixu/DSH-APK/releases)** 页面，以最新一版为准。
+**版本与下载**：安装包（APK / 插件 tgz）和校验值都在本仓库的 **[Releases](https://github.com/qiufengxixu/dsh-remote-alt/releases)** 页面，以最新一版为准。
 
 ## 界面示例
 

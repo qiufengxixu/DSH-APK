@@ -28,7 +28,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   /** Check GitHub Releases and self-update the plugin; restart DSH to apply. */
   autoUpdate: true,
   /** GitHub repository whose Releases carry the plugin package. */
-  updateRepo: "qiufengxixu/DSH-APK"
+  updateRepo: "qiufengxixu/dsh-remote-alt"
 });
 
 /** Accepted values for config.tunnel. */
