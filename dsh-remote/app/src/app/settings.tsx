@@ -21,6 +21,7 @@ import { ErrorBanner } from '../components/common/error-banner';
 import { BackIcon, ChevronRightIcon, PowerIcon, RefreshIcon, ScanIcon, ShareIcon } from '../components/common/icons';
 import { ScreenFrame, ScreenTitle, SectionCard } from '../components/common/screen';
 import { HostRenameSheet } from '../components/common/host-rename-sheet';
+import { AppUpdateSetting } from '../components/common/app-update-setting';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '../components/menu';
 import { appVersion } from '../lib/config';
 import { describeError } from '../lib/errors';
@@ -824,6 +825,7 @@ export default function SettingsScreen() {
 
         <SectionCard title="关于">
           <InfoRow label="App" value={'DSH Remote ' + appVersion()} />
+          <AppUpdateSetting />
           <InfoRow label="协议" value={'移动协议 v' + PROTOCOL_VERSION} />
           <InfoRow label="局域网直连" value="同一 WiFi，明文 HTTP" />
           <InfoRow label="Tailscale" value="自己的 tailnet，直连或中继" />

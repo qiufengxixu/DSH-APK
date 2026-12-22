@@ -20,6 +20,7 @@ import { useResolveClassNames, useUniwind } from 'uniwind';
 import { useRemoteStore } from '../lib/store';
 import { applyTheme, hydrateAppearance } from '../lib/appearance-store';
 import { AlertHost } from '../components/common/alert-host';
+import { AppUpdatePrompt } from '../components/common/app-update-prompt';
 import { voicePermissionPending } from '../lib/voice';
 import { listReferencedDraftImageUris } from '../lib/drafts';
 import { pruneOrphanDraftImages } from '../lib/draft-images';
@@ -98,6 +99,7 @@ export default function RootLayout() {
           <Stack.Screen name="session/[id]" options={{ headerShown: false }} />
         </Stack>
         <AlertHost />
+        <AppUpdatePrompt />
         </SafeAreaProvider>
       </GestureHandlerRootView>
     </KeyboardProvider>

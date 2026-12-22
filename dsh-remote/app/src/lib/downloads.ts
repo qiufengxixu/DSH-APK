@@ -563,7 +563,14 @@ async function downloadAttempt(
   // 本机电脑端的文件走端到端加密通道（/v1/e2e/blob）：native 下载器和
   // expo/fetch 都解不了密，只能用 secure-session 返回的解密流。
   // 用保存开始时绑定的通道，而不是「现在」的通道：中途切了电脑也不能拿错。
-  const secure = context !== undefined ? context.secure : getSecureChannel();
+  let secure = context !== undefined ? context.secure : getSecureChannel();
+  // 同一台电脑的通道可能被重建（重连 / 会话轮换）：重试时换成这台电脑当前的
+  // 通道，否则拿着已经失效的旧会话会一直失败/反复重试，下载看起来就变慢了。
+  // 只有当前电脑仍是开始保存的那一台时才换；切到别的电脑绝不能借用它的通道。
+  if (context !== undefined && getActiveHostKey() === context.hostKey) {
+    const current = getSecureChannel();
+    if (current !== null) secure = current;
+  }
   // 只要 URL 属于任何一台配对过的电脑，就必须走它自己的加密通道；当前绑定的通道
   // 不匹配时宁可报错也不退回明文（那会把 token 发出去）。
   const knownHostOrigins = getKnownHostOrigins();
