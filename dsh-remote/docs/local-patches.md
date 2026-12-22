@@ -6360,7 +6360,7 @@ deflate 压缩补偿。
     `node_modules/dsh-remote-harness`、`install.mjs` 装的 `<DSH_HOME>/plugins/dsh-remote`，还是手动解压的位置，
     都会更新正在加载的那一份。
   - 每 6 小时检查一次 `https://api.github.com/repos/<updateRepo>/releases/latest`（默认
-    `qiufengxixu/DSH-APK`，首次启动延迟 30 秒；上次检查时间存 `<dataDir>/update-check.json`，
+    `qiufengxixu/dsh-remote-alt`，首次启动延迟 30 秒；上次检查时间存 `<dataDir>/update-check.json`，
     频繁重启也不会反复查）；发现比当前版本新的 `dsh-remote-harness-<版本>.tgz` 就下载。
   - 校验：下载的 tgz 必须与同 Release 的 `SHA256SUMS.txt` 中对应 SHA-256 一致；解压用 Node 内置 zlib
     手写的 tar 解析（拒绝越界路径，支持 pax/GNU 长文件名），再核对包内 `package.json` 的 name 与 version。
@@ -6368,7 +6368,7 @@ deflate 压缩补偿。
     `host-key.json` 等）；写前备份，任一文件写入失败自动回滚并报错（常见原因：目录无写权限）。
   - 写好后状态变为 `restart-required`，当前进程继续用旧模块，**重启 DSH 后生效**。
 - 配置（`plugin/src/state/config.mjs`）：新增 `autoUpdate`（默认 `true`，`false` 关闭）与
-  `updateRepo`（默认 `qiufengxixu/DSH-APK`）；`plugin/README.md` 配置表已补。
+  `updateRepo`（默认 `qiufengxixu/dsh-remote-alt`）；`plugin/README.md` 配置表已补。
 - 状态与展示：`/v1/health`、`/v1/host`、DSH 设置页的 `/dsh-remote/state` 都新增 `update` 字段
   （`enabled / currentVersion / latestVersion / available / state / message / checkedAt / restartRequired`）；
   DSH 设置页页脚（`plugin/client/index.js`）显示“正在检查更新… / 正在下载插件更新… / 已更新到 x，重启 DSH 后生效 /
