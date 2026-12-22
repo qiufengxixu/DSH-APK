@@ -13,8 +13,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { ARCHIVE_TOTAL_LIMIT } from './archive-format';
+import { getActiveHostKey, hostScopedKey, sanitizeHostScope } from './host-scope';
 
-const KEY = 'dshremote_archive_limit_v1';
+/** 旧版所有电脑共用的 key：只用于一次性迁移到当前电脑。 */
+const LEGACY_KEY = 'dshremote_archive_limit_v1';
+const KEY_PREFIX = 'dshremote_archive_limit_v2';
 const MB = 1024 * 1024;
 
 /**
@@ -40,7 +43,12 @@ export const ARCHIVE_LIMIT_UNLIMITED = Number.POSITIVE_INFINITY;
  */
 export const ARCHIVE_LIMIT_MAX_BYTES = Number.MAX_SAFE_INTEGER;
 
-let cached: number | null = null;
+/** 每台电脑各有一份上限（用户 2026-12-22：设置必须按电脑分开存）。 */
+const caches = new Map<string, number>();
+
+function keyOf(hostKey?: string): string {
+  return hostScopedKey(KEY_PREFIX, hostKey ?? getActiveHostKey());
+}
 
 /** 这个字节数可以吗：正数、≥50 MB、≤ 安全整数；Infinity 也算（无上限）。 */
 export function isArchiveLimitBytes(bytes: unknown): boolean {
@@ -90,30 +98,86 @@ export function archiveLimitGbText(bytes: number): string {
 }
 
 /** 当前生效的总量上限（字节）。同步，给 planAppend 用。 */
-export function archiveTotalLimit(): number {
-  return cached ?? ARCHIVE_TOTAL_LIMIT;
+export function archiveTotalLimit(hostKey?: string): number {
+  const scope = sanitizeHostScope(hostKey ?? getActiveHostKey());
+  return caches.get(scope) ?? ARCHIVE_TOTAL_LIMIT;
 }
 
 /** 启动时读一次；坏数据回默认。 */
-export async function loadArchiveTotalLimit(): Promise<number> {
+export async function loadArchiveTotalLimit(hostKey?: string): Promise<number> {
+  const scope = sanitizeHostScope(hostKey ?? getActiveHostKey());
+  const cached = caches.get(scope);
+  if (cached !== undefined) return cached;
   try {
-    const raw = await AsyncStorage.getItem(KEY);
-    cached = raw === null ? ARCHIVE_TOTAL_LIMIT : normalizeArchiveLimit(Number(raw));
+    let raw = await AsyncStorage.getItem(keyOf(scope));
+    if (raw === null) {
+      // 旧版只存了一个全局值：第一次读时归给这台电脑，然后删掉旧 key。
+      const legacy = await AsyncStorage.getItem(LEGACY_KEY);
+      if (legacy !== null) {
+        const value = normalizeArchiveLimit(Number(legacy));
+        caches.set(scope, value);
+        await AsyncStorage.setItem(keyOf(scope), String(value));
+        await AsyncStorage.removeItem(LEGACY_KEY);
+        return value;
+      }
+    }
+    const value = raw === null ? ARCHIVE_TOTAL_LIMIT : normalizeArchiveLimit(Number(raw));
+    caches.set(scope, value);
+    return value;
   } catch {
-    cached = ARCHIVE_TOTAL_LIMIT;
+    caches.set(scope, ARCHIVE_TOTAL_LIMIT);
+    return ARCHIVE_TOTAL_LIMIT;
   }
-  return cached;
 }
 
 /** 保存新的总量上限（字节）。写失败也保留这一次的内存值。 */
-export async function saveArchiveTotalLimit(bytes: number): Promise<number> {
-  cached = normalizeArchiveLimit(bytes);
+export async function saveArchiveTotalLimit(bytes: number, hostKey?: string): Promise<number> {
+  const scope = sanitizeHostScope(hostKey ?? getActiveHostKey());
+  const value = normalizeArchiveLimit(bytes);
+  caches.set(scope, value);
   try {
-    await AsyncStorage.setItem(KEY, String(cached));
+    await AsyncStorage.setItem(keyOf(scope), String(value));
   } catch {
     // 写不进去就只在这次运行里生效。
   }
-  return cached;
+  return value;
+}
+
+/** 旧的全局上限搬给指定电脑（一次性），避免升级后回到默认 200 MB。 */
+export async function migrateLegacyArchiveLimit(legacyHostKey: string): Promise<void> {
+  const scope = sanitizeHostScope(legacyHostKey);
+  try {
+    const legacy = await AsyncStorage.getItem(LEGACY_KEY);
+    if (legacy === null) return;
+    if ((await AsyncStorage.getItem(keyOf(scope))) === null) {
+      const value = normalizeArchiveLimit(Number(legacy));
+      caches.set(scope, value);
+      await AsyncStorage.setItem(keyOf(scope), String(value));
+    }
+    await AsyncStorage.removeItem(LEGACY_KEY);
+  } catch {
+    // 下次启动再试。
+  }
+}
+
+/** 电脑 id 从 url 哈希升级成 hostId 时，把上限设置一起搬过去。 */
+export async function migrateArchiveLimitHostScope(fromKey: string, toKey: string): Promise<void> {
+  const from = sanitizeHostScope(fromKey);
+  const to = sanitizeHostScope(toKey);
+  if (from === to) return;
+  try {
+    const raw = await AsyncStorage.getItem(keyOf(from));
+    if (raw === null) return;
+    const value = normalizeArchiveLimit(Number(raw));
+    if ((await AsyncStorage.getItem(keyOf(to))) === null) {
+      caches.set(to, value);
+      await AsyncStorage.setItem(keyOf(to), String(value));
+    }
+    caches.delete(from);
+    await AsyncStorage.removeItem(keyOf(from));
+  } catch {
+    // 下次再搬。
+  }
 }
 
 /** 「200 MB」 / 「1 GB」 / 「512 MB」 / 「无上限」 */

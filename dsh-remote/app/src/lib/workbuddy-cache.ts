@@ -9,6 +9,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { getActiveHostKey, hostScopedKey, sanitizeHostScope } from './host-scope';
 import type {
   WorkBuddyAccountDetail,
   WorkBuddyCheck,
@@ -18,9 +19,16 @@ import type {
   WorkBuddyModelDetail,
 } from './types';
 
-const KEY = 'dshremote_workbuddy_check_v1';
+/** 旧版所有电脑共用一份：只用于一次性迁移。 */
+const LEGACY_KEY = 'dshremote_workbuddy_check_v1';
+/** 每台电脑的网关检测结果分开存（用户 2026-12-22）。 */
+const KEY_PREFIX = 'dshremote_workbuddy_check_v2';
 
-let cached: WorkBuddyCheck | undefined;
+const caches = new Map<string, WorkBuddyCheck | undefined>();
+
+function scopeOf(hostKey?: string): string {
+  return sanitizeHostScope(hostKey ?? getActiveHostKey());
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -155,33 +163,77 @@ export function parseStoredWorkBuddyCheck(raw: unknown): WorkBuddyCheck | undefi
 }
 
 /** 同步读上次的结果（还没读过就是 undefined）。 */
-export function lastWorkBuddyCheck(): WorkBuddyCheck | undefined {
-  return cached;
+export function lastWorkBuddyCheck(hostKey?: string): WorkBuddyCheck | undefined {
+  return caches.get(scopeOf(hostKey));
 }
 
-export async function loadWorkBuddyCheck(): Promise<WorkBuddyCheck | undefined> {
+export async function loadWorkBuddyCheck(hostKey?: string): Promise<WorkBuddyCheck | undefined> {
+  const scope = scopeOf(hostKey);
+  if (caches.has(scope)) return caches.get(scope);
   try {
-    cached = parseStoredWorkBuddyCheck(await AsyncStorage.getItem(KEY));
+    let raw = await AsyncStorage.getItem(hostScopedKey(KEY_PREFIX, scope));
+    if (raw === null) {
+      const legacy = await AsyncStorage.getItem(LEGACY_KEY);
+      if (legacy !== null) {
+        raw = legacy;
+        await AsyncStorage.setItem(hostScopedKey(KEY_PREFIX, scope), legacy);
+        await AsyncStorage.removeItem(LEGACY_KEY);
+      }
+    }
+    const parsed = parseStoredWorkBuddyCheck(raw);
+    caches.set(scope, parsed);
+    return parsed;
   } catch {
-    cached = undefined;
+    caches.set(scope, undefined);
+    return undefined;
   }
-  return cached;
 }
 
-export async function saveWorkBuddyCheck(check: WorkBuddyCheck): Promise<void> {
-  cached = check;
+export async function saveWorkBuddyCheck(check: WorkBuddyCheck, hostKey?: string): Promise<void> {
+  const scope = scopeOf(hostKey);
+  caches.set(scope, check);
   try {
-    await AsyncStorage.setItem(KEY, JSON.stringify(check));
+    await AsyncStorage.setItem(hostScopedKey(KEY_PREFIX, scope), JSON.stringify(check));
   } catch {
     // 写不进去就只在这次运行里看得到，不打扰用户。
   }
 }
 
-export async function clearWorkBuddyCheck(): Promise<void> {
-  cached = undefined;
+export async function clearWorkBuddyCheck(hostKey?: string): Promise<void> {
+  const scope = scopeOf(hostKey);
+  caches.set(scope, undefined);
   try {
-    await AsyncStorage.removeItem(KEY);
+    await AsyncStorage.removeItem(hostScopedKey(KEY_PREFIX, scope));
   } catch {
     // 同上。
+  }
+}
+
+/** 电脑 id 从 url 哈希升级成 hostId 时，把检测结果一起搬过去。 */
+export async function migrateLegacyWorkBuddyCheck(legacyHostKey: string): Promise<void> {
+  const scope = sanitizeHostScope(legacyHostKey);
+  try {
+    const legacy = await AsyncStorage.getItem(LEGACY_KEY);
+    if (legacy === null) return;
+    const target = hostScopedKey(KEY_PREFIX, scope);
+    if ((await AsyncStorage.getItem(target)) === null) await AsyncStorage.setItem(target, legacy);
+    await AsyncStorage.removeItem(LEGACY_KEY);
+  } catch {
+    // 下次启动再试。
+  }
+}
+
+export async function migrateWorkBuddyCheckHostScope(fromKey: string, toKey: string): Promise<void> {
+  const from = sanitizeHostScope(fromKey);
+  const to = sanitizeHostScope(toKey);
+  if (from === to) return;
+  try {
+    const raw = await AsyncStorage.getItem(hostScopedKey(KEY_PREFIX, from));
+    if (raw === null) return;
+    const target = hostScopedKey(KEY_PREFIX, to);
+    if ((await AsyncStorage.getItem(target)) === null) await AsyncStorage.setItem(target, raw);
+    await AsyncStorage.removeItem(hostScopedKey(KEY_PREFIX, from));
+  } catch {
+    // 下次再搬。
   }
 }

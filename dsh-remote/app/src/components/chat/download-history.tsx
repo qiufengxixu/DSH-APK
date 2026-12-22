@@ -13,6 +13,7 @@ import {
 } from '../../lib/downloads';
 import { formatRelativeTime } from '../../lib/format';
 import { setDownloadedRecords } from '../../lib/use-downloads';
+import { useRemoteStore } from '../../lib/store';
 import { AppButton } from '../common/app-button';
 import { SectionCard } from '../common/screen';
 
@@ -25,6 +26,8 @@ import { SectionCard } from '../common/screen';
 export function DownloadHistorySection() {
   const [records, setRecords] = useState<DownloadRecord[]>();
   const [busy, setBusy] = useState(false);
+  // 已下载列表按电脑分开：切了电脑要重新读当前这台的历史。
+  const hostScope = useRemoteStore((state) => state.hostScope);
 
   useEffect(() => {
     let active = true;
@@ -40,7 +43,7 @@ export function DownloadHistorySection() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [hostScope]);
 
   const apply = (list: DownloadRecord[]) => {
     setRecords(list);

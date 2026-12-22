@@ -51,6 +51,8 @@ export function ArchiveStorageSection() {
   const archiveJob = useRemoteStore((state) => state.archiveJob);
   const followAll = useRemoteStore((state) => state.archiveFollowAll);
   const autoOrphans = useRemoteStore((state) => state.archiveAutoOrphans);
+  // 每台电脑的上限是分开存的：切了电脑就重新读这一台的值。
+  const hostScope = useRemoteStore((state) => state.hostScope);
   const [busy, setBusy] = useState(false);
   // 「自定义上限」窗口：输入 GB，保存时才算字节（0.4.70）。
   const [customOpen, setCustomOpen] = useState(false);
@@ -64,8 +66,8 @@ export function ArchiveStorageSection() {
   // 断网启动时索引可能还没读完；进设置页补一次。
   useEffect(() => {
     void actions.refreshArchives();
-    void loadArchiveTotalLimit().then(setLimit);
-  }, [actions]);
+    void loadArchiveTotalLimit(hostScope).then(setLimit);
+  }, [actions, hostScope]);
 
   const entries = Object.values(archives);
   const bytes = totalArchiveBytes(archives);

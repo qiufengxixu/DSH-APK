@@ -74,6 +74,7 @@ function MoreDots() {
 export default function SettingsScreen() {
   const connection = useRemoteStore((state) => state.connection);
   const hosts = useRemoteStore((state) => state.hosts);
+  const hostScope = useRemoteStore((state) => state.hostScope);
   const host = useRemoteStore((state) => state.host);
   const panel = useRemoteStore((state) => state.panel);
   const link = useRemoteStore((state) => state.link);
@@ -155,10 +156,10 @@ export default function SettingsScreen() {
     void refreshMetadata();
     // 每台电脑是否在线（点进来时探一次；不用每 15 秒都探）。
     void actions.refreshHosts();
-    void loadWorkBuddyCheck().then(setLastCheck);
+    void loadWorkBuddyCheck(hostScope).then(setLastCheck);
     const timer = setInterval(() => void refreshMetadata(), 15000);
     return () => clearInterval(timer);
-  }, [actions]));
+  }, [actions, hostScope]));
 
   /**
    * Android "quit": kills the app process, unlike 断开连接 (which keeps the app

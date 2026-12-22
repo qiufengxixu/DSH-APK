@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sourceLoader } from './load-source.mjs';
 
-const HISTORY_KEY = 'dshremote_downloads_v1';
+const HISTORY_KEY = 'dshremote_downloads_v2:local';
 
 function fakeExpo() {
   const downloads = [];
@@ -54,7 +54,8 @@ function loader(fs, storage, reads = { count: 0 }) {
     'expo-sharing': { isAvailableAsync: async () => false, shareAsync: async () => undefined },
     '@react-native-async-storage/async-storage': {
       getItem: async (key) => {
-        reads.count += 1;
+        // 只数当前电脑的列表读取；首次读时对旧版全局 key 的探测不算。
+        if (key === HISTORY_KEY) reads.count += 1;
         return storage.get(key) ?? null;
       },
       setItem: async (key, value) => {

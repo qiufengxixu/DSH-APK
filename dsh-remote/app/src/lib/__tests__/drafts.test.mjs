@@ -23,7 +23,7 @@ function setup(initial = {}) {
 
 test('the storage key is namespaced per session', () => {
   const { drafts } = setup();
-  assert.equal(drafts.draftStorageKey('session-1'), 'dshremote_draft_v1:session-1');
+  assert.equal(drafts.draftStorageKey('session-1'), 'dshremote_draft_v2:local:session-1');
   assert.notEqual(drafts.draftStorageKey('a'), drafts.draftStorageKey('b'));
 });
 
@@ -38,12 +38,12 @@ test('an over-long draft is capped, short text is untouched', () => {
 test('save/load round-trips, and an empty draft deletes the key', async () => {
   const { drafts, store } = setup();
   await drafts.saveDraft('session-1', '还没发出去的一段话');
-  assert.equal(store.get('dshremote_draft_v1:session-1'), '还没发出去的一段话');
+  assert.equal(store.get('dshremote_draft_v2:local:session-1'), '还没发出去的一段话');
   assert.equal(await drafts.loadDraft('session-1'), '还没发出去的一段话');
 
   // Whitespace only is the same as nothing typed.
   await drafts.saveDraft('session-1', '   \n ');
-  assert.equal(store.has('dshremote_draft_v1:session-1'), false);
+  assert.equal(store.has('dshremote_draft_v2:local:session-1'), false);
   assert.equal(await drafts.loadDraft('session-1'), '');
 });
 
@@ -52,7 +52,7 @@ test('clearDraft forgets one session and leaves the others alone', async () => {
   await drafts.saveDraft('a', 'one');
   await drafts.saveDraft('b', 'two');
   await drafts.clearDraft('a');
-  assert.equal(store.has('dshremote_draft_v1:a'), false);
+  assert.equal(store.has('dshremote_draft_v2:local:a'), false);
   assert.equal(await drafts.loadDraft('b'), 'two');
 });
 

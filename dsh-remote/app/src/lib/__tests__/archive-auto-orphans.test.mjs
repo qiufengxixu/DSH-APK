@@ -35,14 +35,14 @@ test('the switch defaults to off and round-trips through storage', async () => {
   assert.equal(await mod.loadArchiveAutoDeleteOrphans(), false);
   await mod.saveArchiveAutoDeleteOrphans(true);
   assert.equal(mod.archiveAutoDeleteOrphans(), true);
-  assert.equal(store.get('dshremote_archive_auto_orphans_v1'), '1');
+  assert.equal(store.get('dshremote_archive_auto_orphans_v2:local'), '1');
   await mod.saveArchiveAutoDeleteOrphans(false);
   assert.equal(mod.archiveAutoDeleteOrphans(), false);
-  assert.equal(store.has('dshremote_archive_auto_orphans_v1'), false, '关掉时删键，不留垃圾');
+  assert.equal(store.has('dshremote_archive_auto_orphans_v2:local'), false, '关掉时删键，不留垃圾');
 });
 
 test('a previously saved "on" is read back on launch', async () => {
-  const { mod } = loader({ dshremote_archive_auto_orphans_v1: '1' });
+  const { mod } = loader({ 'dshremote_archive_auto_orphans_v2:local': '1' });
   assert.equal(await mod.loadArchiveAutoDeleteOrphans(), true);
 });
 

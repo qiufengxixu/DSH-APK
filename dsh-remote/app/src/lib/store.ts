@@ -17,15 +17,25 @@
 import { create } from 'zustand';
 
 import { RemoteClient } from './client';
-import { listDraftSessionIds } from './drafts';
+import { listDraftSessionIds, migrateDraftHostScope, migrateLegacyDrafts } from './drafts';
 import { fetchIncrement, fetchSnapshot, type ArchiveImageResolver } from './archive-sync';
-import { ARCHIVE_LIMIT_UNLIMITED, archiveTotalLimit, formatArchiveLimit, loadArchiveTotalLimit, saveArchiveTotalLimit } from './archive-limit';
+import {
+  ARCHIVE_LIMIT_UNLIMITED,
+  archiveTotalLimit,
+  formatArchiveLimit,
+  loadArchiveTotalLimit,
+  migrateArchiveLimitHostScope,
+  migrateLegacyArchiveLimit,
+  saveArchiveTotalLimit,
+} from './archive-limit';
 import {
   archiveFollowAll,
   isProjectFollowed,
   loadArchiveAutoDeleteOrphans,
   loadArchiveFollowAll,
   loadFollowedProjects,
+  migrateArchiveSettingsHostScope,
+  migrateLegacyArchiveSettings,
   saveArchiveAutoDeleteOrphans,
   saveArchiveFollowAll,
   saveFollowedProject,
@@ -63,6 +73,8 @@ import {
   deleteArchive,
   deleteArchives,
   loadArchives,
+  migrateArchiveHostScope,
+  migrateLegacyArchives,
   patchArchiveEntry,
   readArchive,
   writeArchiveLive,
@@ -114,7 +126,15 @@ import {
   type LinePrefs,
 } from './line-prefs';
 import { DeadlineError, withDeadline } from './deadline';
-import { clearOfflineSnapshot, loadOfflineSnapshot, saveOfflineSnapshot } from './offline-cache';
+import { migrateDownloadHistoryHostScope, migrateLegacyDownloadHistory } from './download-scope';
+import { getActiveHostKey, setActiveHostKey } from './host-scope';
+import { migrateWorkBuddyCheckHostScope, migrateLegacyWorkBuddyCheck } from './workbuddy-cache';
+import {
+  clearOfflineSnapshot,
+  loadOfflineSnapshot,
+  migrateOfflineSnapshotHostScope,
+  saveOfflineSnapshot,
+} from './offline-cache';
 import {
   classifyOrigin,
   mergeOrigins,
@@ -407,6 +427,8 @@ export interface RemoteState {
   connection: ConnectionState;
   /** 已配对的电脑端（多电脑）；设置页和选择器都用它。 */
   hosts: HostSummary[];
+  /** 当前生效的电脑作用域 key（档案 / 下载 / 设置都按它分开存）；切电脑会变。 */
+  hostScope?: string;
   /** 多台电脑同时在线且没有默认电脑时，主页弹出选择。 */
   hostChooser?: HostSummary[];
   sessions: SessionRow[];
@@ -596,6 +618,137 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
   let activeHostId: string | undefined;
   /** 当前这台设备的 deviceId（端到端加密握手要用）。 */
   let activeDeviceId: string | undefined;
+
+  /* --------------------------------------------------- 按电脑分开的数据 */
+
+  /** 当前电脑的数据作用域（档案 / 下载 / 草稿 / 离线快照……都按它分开存）。 */
+  function archiveScopeKey(): string {
+    return activeHostId ?? getActiveHostKey();
+  }
+
+  /**
+   * 每台电脑最近一次在内存里的界面数据（用户 2026-12-22：切电脑不要清空内存，
+   * 某台不在线时切回来也要能看它上次的列表和离线档案）。
+   *
+   * 切走前把当前这台的状态存进来，切回来时先铺上，再按磁盘/网络刷新。
+   * 只存内存（进程重启后由磁盘上的离线快照与档案接手）。
+   */
+  interface HostMemorySnapshot {
+    archives: ArchiveIndex;
+    archiveBehind: Record<string, true>;
+    archiveFollowAll: boolean;
+    archiveAutoOrphans: boolean;
+    followProjects: Record<string, true>;
+    sessions: SessionRow[];
+    workspaces?: WorkspaceRow[];
+    host?: HostInfo;
+    offlineSince?: number;
+    draftIds: Record<string, true>;
+  }
+  const hostMemoryCache = new Map<string, HostMemorySnapshot>();
+
+  /** 把当前界面状态按当前电脑存进内存缓存（切走 / 断开之前调用）。 */
+  function rememberHostMemory(hostKey: string): void {
+    const state = get();
+    const existing = hostMemoryCache.get(hostKey);
+    // 已经被清空的界面状态不要把之前存好的列表覆盖成空（例如弹选择器时先清了一次）。
+    if (
+      existing !== undefined &&
+      state.sessions.length === 0 &&
+      Object.keys(state.archives).length === 0 &&
+      Object.keys(state.followProjects).length === 0
+    ) {
+      return;
+    }
+    hostMemoryCache.set(hostKey, {
+      archives: state.archives,
+      archiveBehind: state.archiveBehind,
+      archiveFollowAll: state.archiveFollowAll,
+      archiveAutoOrphans: state.archiveAutoOrphans,
+      followProjects: state.followProjects,
+      sessions: state.sessions,
+      ...(state.workspaces === undefined ? {} : { workspaces: state.workspaces }),
+      ...(state.host === undefined ? {} : { host: state.host }),
+      ...(state.offlineSince === undefined ? {} : { offlineSince: state.offlineSince }),
+      draftIds: state.draftIds,
+    });
+  }
+
+  /**
+   * 电脑 id 从 `url-xxxx` 升级成 hostId 时，把它名下的所有本机数据搬过去。
+   * 只做 key/文件移动，不改变内容。
+   */
+  async function migrateHostScopedData(fromKey: string, toKey: string): Promise<void> {
+    if (fromKey === toKey) return;
+    await Promise.all([
+      migrateArchiveHostScope(fromKey, toKey),
+      migrateArchiveSettingsHostScope(fromKey, toKey),
+      migrateArchiveLimitHostScope(fromKey, toKey),
+      migrateOfflineSnapshotHostScope(fromKey, toKey),
+      migrateDownloadHistoryHostScope(fromKey, toKey),
+      migrateDraftHostScope(fromKey, toKey),
+      migrateWorkBuddyCheckHostScope(fromKey, toKey),
+    ]);
+  }
+
+  /**
+   * 旧版「所有电脑共用一份」的数据拆给升级前的那台电脑（一次性，幂等）。
+   * 每条迁移都只在旧 key 存在时动手，失败下次启动再试。
+   */
+  async function migrateLegacyHostData(legacyHostKey: string): Promise<void> {
+    await Promise.all([
+      migrateLegacyArchives(legacyHostKey),
+      migrateLegacyArchiveSettings(legacyHostKey),
+      migrateLegacyArchiveLimit(legacyHostKey),
+      migrateLegacyDownloadHistory(legacyHostKey),
+      migrateLegacyDrafts(legacyHostKey),
+      migrateLegacyWorkBuddyCheck(legacyHostKey),
+    ]);
+  }
+
+  /**
+   * 切换到某台电脑的数据作用域：先读它自己的设置，再铺它的离线档案。
+   *
+   * 切换期间 activeHostId 可能又被改掉（用户连点两台）：每次 await 之后都核对，
+   * 过期的那次直接放弃，绝不把 A 的设置/档案写进 B 的界面。
+   */
+  async function activateHostScope(hostKey: string): Promise<void> {
+    setActiveHostKey(hostKey);
+    if (get().hostScope !== hostKey) set({ hostScope: hostKey });
+    // 切回一台之前连过的电脑：先把上次的内存快照铺上（它不在线也能立刻看）。
+    const memory = hostMemoryCache.get(hostKey);
+    if (memory !== undefined && activeHostId === hostKey) {
+      set({
+        archives: { ...memory.archives },
+        archiveBehind: { ...memory.archiveBehind },
+        archiveFollowAll: memory.archiveFollowAll,
+        archiveAutoOrphans: memory.archiveAutoOrphans,
+        followProjects: { ...memory.followProjects },
+        sessions: memory.sessions,
+        workspaces: memory.workspaces,
+        host: memory.host,
+        offlineSince: memory.offlineSince,
+        draftIds: { ...memory.draftIds },
+        sessionsLoading: false,
+      });
+    }
+    const [followAll, autoOrphans, projects] = await Promise.all([
+      loadArchiveFollowAll(hostKey),
+      loadArchiveAutoDeleteOrphans(hostKey),
+      loadFollowedProjects(hostKey),
+      loadArchiveTotalLimit(hostKey),
+    ]);
+    if (activeHostId !== hostKey) return;
+    set({
+      archiveFollowAll: followAll,
+      archiveAutoOrphans: autoOrphans,
+      followProjects: projects,
+    });
+    await hydrateArchives(hostKey);
+    if (activeHostId !== hostKey) return;
+    scheduleAutoFollow();
+    reconcileArchiveLiveFollows();
+  }
 
   // Assistant deltas arrive per model chunk. Coalescing them into one state
   // update every ~50ms keeps the JS thread free for scrolling and taps.
@@ -1106,6 +1259,17 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     const hostId = host.hostId ?? meta.hostId;
     const id = hostRecordId(hostId, baseUrl);
     const previous = activeHostId;
+    // 旧版按地址记的电脑（没有 hostId）连上后 id 会升级成 hostId。只有
+    // 「上一条记录就是这台、且地址对得上」才算升级；连到另一台电脑不是。
+    const before = await loadHosts();
+    const previousRecord = previous === undefined ? undefined : before.find((item) => item.id === previous);
+    const sameOrigin = (value: string): boolean =>
+      value.trim().replace(/\/+$/, '').toLowerCase() === baseUrl.trim().replace(/\/+$/, '').toLowerCase();
+    const upgradedFrom = previous !== undefined && previous !== id && previousRecord !== undefined &&
+      previousRecord.hostId === undefined && hostId !== undefined &&
+      [previousRecord.baseUrl, ...(previousRecord.origins ?? [])].some(sameOrigin)
+      ? previous
+      : undefined;
     activeHostId = id;
     const alt = fallbackOrigin(origins, baseUrl);
     const records = await upsertHost({
@@ -1130,6 +1294,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     for (const row of get().hosts) online[row.id] = row.online;
     online[id] = true;
     set({ hosts: summarizeHosts(records, { online, defaultHostId: defaultId, activeHostId: id }) });
+    if (upgradedFrom !== undefined) await migrateHostScopedData(upgradedFrom, id);
+    // 这台电脑自己的下载设置 / 离线档案：换电脑或升级 id 后立刻按新作用域加载。
+    await activateHostScope(id);
   }
 
   function hostOnlineMap(): Record<string, boolean> {
@@ -1683,8 +1850,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
   let archiveSweepCursor = 0;
   /** 当前任务的取消标记（每次开始新任务换一个对象，旧任务读自己的）。 */
   let archiveSignal: { cancelled: boolean } = { cancelled: false };
-  /** 旧档案的 hostUpdatedAt 只在第一次 hydrate 时补。 */
-  let archiveBackfilled = false;
+  /** 旧档案的 hostUpdatedAt 每台电脑只在第一次 hydrate 时补。 */
+  const archiveBackfilled = new Set<string>();
   /** 永久保存的线路偏好只在第一次 restore 时读。 */
   let linePrefsLoaded = false;
 
@@ -1703,11 +1870,14 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     return get().archives[sessionId];
   }
 
-  function putArchive(sessionId: string, entry: ArchiveEntry): void {
+  function putArchive(sessionId: string, entry: ArchiveEntry, hostKey?: string): void {
+    // 迟到的结果属于上一台电脑：不能写进当前电脑的界面。
+    if (hostKey !== undefined && hostKey !== archiveScopeKey()) return;
     set((state) => ({ archives: { ...state.archives, [sessionId]: entry } }));
   }
 
-  function dropArchive(sessionId: string): void {
+  function dropArchive(sessionId: string, hostKey?: string): void {
+    if (hostKey !== undefined && hostKey !== archiveScopeKey()) return;
     set((state) => {
       if (state.archives[sessionId] === undefined) return {};
       const next = { ...state.archives };
@@ -1726,21 +1896,56 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     set((state) => ({ current: { ...state.current, notice: text } }));
   }
 
-  async function hydrateArchives(): Promise<void> {
+  async function hydrateArchives(hostKey?: string): Promise<void> {
+    const scope = hostKey ?? activeHostId;
+    // 还没确定是哪台电脑（例如旧版单电脑启动早期）：不读任何档案，免得读错。
+    if (scope === undefined) return;
     try {
-      let index = await loadArchives();
-      if (!archiveBackfilled) {
+      let index = await loadArchives(scope);
+      if (!archiveBackfilled.has(scope)) {
         // 旧档案（0.4.28 及以前）没有 hostUpdatedAt：补一次，角标才能判断新旧。
-        archiveBackfilled = true;
-        index = await backfillArchiveHostTimes();
+        archiveBackfilled.add(scope);
+        index = await backfillArchiveHostTimes(scope);
       }
+      if (activeHostId !== scope) return;
       set({ archives: { ...index } });
       // 上限调大过（或者旧版本留下的永久截断）：当场把「已截断」解除，别让它一直卡着。
-      await liftAllTruncations();
+      await liftAllTruncations(scope);
     } catch {
       // 索引读不到就当没有档案：回放界面会提示「这个对话没有离线档案」。
     }
     reconcileArchiveLiveFollows();
+  }
+
+  /**
+   * 离开一台电脑（切换 / 断开 / 弹出选择器）：把它在内存里的档案、下载任务和
+   * 设置全部丢掉。磁盘上的数据不动（按电脑各自存着），下次回到这台再读。
+   */
+  function resetArchiveHostState(): void {
+    // 先按当前电脑把界面数据记到内存里：切回来（哪怕它不在线）还能看上次的。
+    rememberHostMemory(archiveScopeKey());
+    archiveSignal.cancelled = true;
+    archiveSignal = { cancelled: false };
+    stopArchiveTimers();
+    archiveLiveSubEpoch += 1;
+    if (client !== null) {
+      for (const sessionId of [...archiveLiveSubs]) {
+        void client.closeSession(sessionId).catch(() => undefined);
+      }
+    }
+    archiveLiveSubs.clear();
+    archiveLiveSubInFlight.clear();
+    forgetAllArchiveLive({ clearFile: false });
+    autoFollowInFlight.clear();
+    set({
+      hostScope: undefined,
+      archives: {},
+      archiveBehind: {},
+      archiveJob: undefined,
+      archiveFollowAll: false,
+      archiveAutoOrphans: false,
+      followProjects: {},
+    });
   }
 
   /**
@@ -1750,8 +1955,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    * 一动不动（用户 2026-12-10：「上限 4 GB，实际下到 196.8 MB 就不继续了」）。
    * 这个函数把「现在还有余量」的截断标记清掉，返回清掉了哪些。
    */
-  async function liftAllTruncations(): Promise<string[]> {
-    const limit = archiveTotalLimit();
+  async function liftAllTruncations(hostKey?: string): Promise<string[]> {
+    const scope = hostKey ?? archiveScopeKey();
+    const limit = archiveTotalLimit(scope);
     const index = get().archives;
     const total = totalArchiveBytes(index);
     const ids: string[] = [];
@@ -1762,26 +1968,31 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     for (const id of ids) {
       const entry = index[id];
       if (entry === undefined) continue;
-      const patched = await liftArchiveTruncation(id, entry);
+      const patched = await liftArchiveTruncation(id, entry, scope);
       if (patched.truncated !== true) cleared.push(id);
     }
     return cleared;
   }
 
   /** 清掉这一条的截断标记（上限已经放得下了）。索引写不进去也先把界面改对。 */
-  async function liftArchiveTruncation(sessionId: string, entry: ArchiveEntry): Promise<ArchiveEntry> {
-    if (!archiveTruncationLifted(entry, totalArchiveBytes(get().archives), archiveTotalLimit())) return entry;
+  async function liftArchiveTruncation(
+    sessionId: string,
+    entry: ArchiveEntry,
+    hostKey?: string,
+  ): Promise<ArchiveEntry> {
+    const scope = hostKey ?? archiveScopeKey();
+    if (!archiveTruncationLifted(entry, totalArchiveBytes(get().archives), archiveTotalLimit(scope))) return entry;
     const cleared: ArchiveEntry = { ...entry, truncated: false };
     try {
-      const patched = await patchArchiveEntry(sessionId, { truncated: false });
+      const patched = await patchArchiveEntry(sessionId, { truncated: false }, scope);
       if (patched !== null) {
-        putArchive(sessionId, patched);
+        putArchive(sessionId, patched, scope);
         return patched;
       }
     } catch {
       // 索引写不进去：这一次先当没截断，下一次追加会再试。
     }
-    putArchive(sessionId, cleared);
+    putArchive(sessionId, cleared, scope);
     return cleared;
   }
 
@@ -1791,19 +2002,20 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    * 只补 `seq > lastSeq` 的部分（增量），不整段重下 —— 想补回当时被丢掉的历史，用那条
    * 对话菜单里的「重新下载完整对话」。这样调大上限的代价只是「从今往后继续存」。
    */
-  async function resumeLiftedArchives(): Promise<void> {
-    const cleared = await liftAllTruncations();
+  async function resumeLiftedArchives(hostKey?: string): Promise<void> {
+    const scope = hostKey ?? archiveScopeKey();
+    const cleared = await liftAllTruncations(scope);
     if (cleared.length === 0) return;
-    const followAll = archiveFollowAll();
+    const followAll = archiveFollowAll(scope);
     const resumed: string[] = [];
     for (const id of cleared) {
       const row = get().sessions.find((item) => item.sessionId === id);
-      const following = followAll || (row !== undefined && isProjectFollowed(sessionProjectId(row)));
+      const following = followAll || (row !== undefined && isProjectFollowed(sessionProjectId(row), scope));
       if (!following) continue;
       try {
-        const patched = await patchArchiveEntry(id, { mode: 'follow' });
+        const patched = await patchArchiveEntry(id, { mode: 'follow' }, scope);
         if (patched !== null) {
-          putArchive(id, patched);
+          putArchive(id, patched, scope);
           resumed.push(id);
         }
       } catch {
@@ -1825,10 +2037,15 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
   }
 
   /** 容量到顶：索引标 truncated、停止持续，并告诉用户「已截断」。 */
-  async function markArchiveTruncated(sessionId: string, reason?: 'session-limit' | 'total-limit'): Promise<void> {
+  async function markArchiveTruncated(
+    sessionId: string,
+    reason?: 'session-limit' | 'total-limit',
+    hostKey?: string,
+  ): Promise<void> {
+    const scope = hostKey ?? activeHostId;
     try {
-      const next = await patchArchiveEntry(sessionId, { truncated: true, mode: 'snapshot' });
-      if (next !== null) putArchive(sessionId, next);
+      const next = await patchArchiveEntry(sessionId, { truncated: true, mode: 'snapshot' }, scope);
+      if (next !== null) putArchive(sessionId, next, scope);
     } catch {
       // 索引都写不进去时档案本来就停不下来；下次追加会再撞一次。
     }
@@ -1837,19 +2054,20 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       '档案已截断：' +
         (reason === 'session-limit'
           ? '单条对话超过限制'
-          : '离线档案已满（' + formatArchiveLimit(archiveTotalLimit()) + '），到设置里清理或调高上限'),
+          : '离线档案已满（' + formatArchiveLimit(archiveTotalLimit(scope)) + '），到设置里清理或调高上限'),
     );
-    forgetArchiveLive(sessionId);
+    forgetArchiveLive(sessionId, { hostKey: scope });
     reconcileArchiveLiveFollows();
   }
 
   /** 空间不足的统一提示（同样报实际上限，不再写死 200 MB）。 */
   function archiveFullNotice(error: ArchiveFullError): void {
+    const scope = archiveScopeKey();
     archiveNotice(
       '离线档案空间不足：' +
         (error.reason === 'session-limit'
           ? '单条对话超过限制'
-          : '已满（' + formatArchiveLimit(archiveTotalLimit()) + '），到设置里清理或调高上限'),
+          : '已满（' + formatArchiveLimit(archiveTotalLimit(scope)) + '），到设置里清理或调高上限'),
     );
   }
 
@@ -1898,6 +2116,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     sessionId: string,
     options: { projectId?: string | null; projectKey?: string | null; force?: boolean } = {},
   ): Promise<ArchiveEntry | null> {
+    const scope = archiveScopeKey();
     const entry = archiveEntry(sessionId);
     if (entry === undefined) return null;
     const projectId = options.projectId ?? entry.projectId ?? null;
@@ -1909,10 +2128,10 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       projectId,
     ].filter((value): value is string => typeof value === 'string' && value.length > 0);
     const projectFollowed = projectKeys.some((key) =>
-      isProjectFollowed(key) ||
-      (!key.startsWith('workspace:') && isProjectFollowed('workspace:' + key)));
+      isProjectFollowed(key, scope) ||
+      (!key.startsWith('workspace:') && isProjectFollowed('workspace:' + key, scope)));
     const wanted = shouldFollowArchive({
-      followAll: archiveFollowAll(),
+      followAll: archiveFollowAll(scope),
       projectFollowed,
       stopped: entry.followStopped === true,
       force: options.force === true,
@@ -1930,9 +2149,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         mode: 'follow',
         // 只在它确实被标过「停」的时候清标记，别给每条档案都塞一个 false。
         ...(entry.followStopped === true ? { followStopped: false } : {}),
-      });
+      }, scope);
       if (patched !== null) {
-        putArchive(sessionId, patched);
+        putArchive(sessionId, patched, scope);
         reconcileArchiveLiveFollows();
         return patched;
       }
@@ -1943,11 +2162,16 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     return entry;
   }
 
-  async function appendArchiveItems(sessionId: string, items: readonly ArchiveLine[]): Promise<void> {
+  async function appendArchiveItems(
+    sessionId: string,
+    items: readonly ArchiveLine[],
+    hostKey?: string,
+  ): Promise<void> {
+    const scope = hostKey ?? activeHostId;
     const found = archiveEntry(sessionId);
     if (found === undefined || items.length === 0) return;
     // 上限调大过：先把「当时满了」的判决撤掉，否则这一批永远写不进去（0.4.82）。
-    const entry = found.truncated === true ? await liftArchiveTruncation(sessionId, found) : found;
+    const entry = found.truncated === true ? await liftArchiveTruncation(sessionId, found, scope) : found;
     if (entry.truncated) return;
     const plan = planAppend({
       // 追加不替换任何东西：`currentBytes` 是 0，`totalBytes` 就是现在的总占用
@@ -1956,21 +2180,21 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       currentBytes: 0,
       totalBytes: totalArchiveBytes(get().archives),
       items,
-      totalLimit: archiveTotalLimit(),
+      totalLimit: archiveTotalLimit(scope),
     });
     if (plan.items.length === 0) {
-      await markArchiveTruncated(sessionId, plan.reason);
+      await markArchiveTruncated(sessionId, plan.reason, scope);
       return;
     }
     try {
-      const result = await appendArchiveEntries({ sessionId, items: plan.items });
-      if (result.entry !== undefined) putArchive(sessionId, result.entry);
+      const result = await appendArchiveEntries({ sessionId, items: plan.items }, scope);
+      if (result.entry !== undefined) putArchive(sessionId, result.entry, scope);
       // 追上了一点：先清掉「有新内容」；如果还有更后面的事件，下一个 SSE 帧会再标上。
       if (result.added > 0) clearArchiveBehind(sessionId);
-      if (result.truncated) await markArchiveTruncated(sessionId, result.reason);
+      if (result.truncated) await markArchiveTruncated(sessionId, result.reason, scope);
       if (result.missing === true) {
-        dropArchive(sessionId);
-        forgetArchiveLive(sessionId);
+        dropArchive(sessionId, scope);
+        forgetArchiveLive(sessionId, { clearFile: false });
       }
     } catch {
       // 写盘失败：lastSeq 没动，下一次补齐会重来。
@@ -2054,13 +2278,19 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
   }
 
   /** 丢掉一条会话的旁路：内存立即清；磁盘默认异步删，重启恢复时也可以只清内存。 */
-  function forgetArchiveLive(sessionId: string, options: { clearFile?: boolean } = {}): void {
+  function forgetArchiveLive(
+    sessionId: string,
+    options: { clearFile?: boolean; hostKey?: string } = {},
+  ): void {
     stopArchiveLiveTimer(sessionId);
     archiveLiveStates.delete(sessionId);
-    if (options.clearFile !== false) void clearArchiveLive(sessionId).catch(() => undefined);
+    if (options.clearFile !== false) {
+      void clearArchiveLive(sessionId, options.hostKey ?? activeHostId).catch(() => undefined);
+    }
   }
 
   function forgetAllArchiveLive(options: { clearFile?: boolean } = {}): void {
+    const scope = archiveScopeKey();
     for (const sessionId of [...archiveLiveStates.keys()]) {
       stopArchiveLiveTimer(sessionId);
     }
@@ -2070,8 +2300,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     // 盘上可能还有上一次进程留下的旁路文件，逐条删；数量不多，后台跑。
     void (async () => {
       try {
-        const index = await loadArchives();
-        for (const sessionId of Object.keys(index)) await clearArchiveLive(sessionId).catch(() => undefined);
+        const index = await loadArchives(scope);
+        for (const sessionId of Object.keys(index)) await clearArchiveLive(sessionId, scope).catch(() => undefined);
       } catch {
         // 索引读不到就不管：下次写旁路时会覆盖，读回也会按过期/坏数据忽略。
       }
@@ -2085,11 +2315,13 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    */
   function scheduleArchiveLiveWrite(sessionId: string): void {
     if (archiveLiveTimers.has(sessionId)) return;
+    const scope = archiveScopeKey();
     const timer = setTimeout(() => {
       archiveLiveTimers.delete(sessionId);
+      if (scope !== archiveScopeKey()) return;
       const state = archiveLiveStates.get(sessionId);
       if (state === undefined || !archiveLiveFollowed(sessionId)) return;
-      void writeArchiveLive(sessionId, state).catch(() => undefined);
+      void writeArchiveLive(sessionId, state, scope).catch(() => undefined);
     }, ARCHIVE_LIVE_WRITE_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
     archiveLiveTimers.set(sessionId, timer);
@@ -2122,7 +2354,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     const next = liveFromSnapshot(assistantStream);
     if (next === null) {
       if (archiveLiveStates.has(sessionId)) forgetArchiveLive(sessionId);
-      else void clearArchiveLive(sessionId).catch(() => undefined);
+      else void clearArchiveLive(sessionId, activeHostId).catch(() => undefined);
       return;
     }
     archiveLiveStates.set(sessionId, next);
@@ -2145,7 +2377,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         typeof event === 'object' && event !== null &&
         ARCHIVE_LIVE_FINAL_EVENTS.has((event as { type?: unknown }).type as string)
       ))) {
-        void clearArchiveLive(sessionId).catch(() => undefined);
+        void clearArchiveLive(sessionId, activeHostId).catch(() => undefined);
       }
       return;
     }
@@ -2218,6 +2450,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
 
   /** 一条实时事件 -> 档案（只有 mode='follow' 的会话会写）。 */
   async function appendArchiveEventBatch(sessionId: string, events: readonly unknown[]): Promise<void> {
+    const scope = archiveScopeKey();
     const entry = archiveEntry(sessionId);
     if (entry === undefined || entry.mode !== 'follow' || entry.truncated) return;
     if (archiveWrites.has(sessionId)) return;
@@ -2225,18 +2458,21 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     if (fresh.length === 0) return;
     // 实时追加也会带新图（自己在手机上发的截图、助手生成的图）：同一批事件只取一次。
     const images = await archiveImageResolver(new Map())(fresh);
-    await appendArchiveItems(sessionId, toArchiveLines(fresh, images));
+    // 取图期间切了电脑：这一批属于上一台，不能写进当前这台。
+    if (scope !== archiveScopeKey()) return;
+    await appendArchiveItems(sessionId, toArchiveLines(fresh, images), scope);
   }
 
   /** 把一条档案的「持续」关掉（索引里 mode 改回 snapshot，文件不动）。 */
-  async function stopFollowing(sessionId: string, notice: string): Promise<void> {
+  async function stopFollowing(sessionId: string, notice: string, hostKey?: string): Promise<void> {
+    const scope = hostKey ?? activeHostId;
     try {
-      const patched = await patchArchiveEntry(sessionId, { mode: 'snapshot' });
-      if (patched !== null) putArchive(sessionId, patched);
+      const patched = await patchArchiveEntry(sessionId, { mode: 'snapshot' }, scope);
+      if (patched !== null) putArchive(sessionId, patched, scope);
     } catch {
       // 索引写不进去时下一次补齐还会再来一次；提示照给。
     }
-    forgetArchiveLive(sessionId);
+    forgetArchiveLive(sessionId, { hostKey: scope });
     reconcileArchiveLiveFollows();
     archiveNotice(notice);
   }
@@ -2248,14 +2484,15 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    * （文件 mtime / 回合结束时间），角标一直显示「有新内容」，点「下载新内容」又
    * 一条都下不到，水位线不动 —— 永远显示有新内容。补齐时确认无事可做，就推进水位线。
    */
-  async function confirmArchiveFresh(sessionId: string): Promise<void> {
+  async function confirmArchiveFresh(sessionId: string, hostKey?: string): Promise<void> {
+    const scope = hostKey ?? activeHostId;
     const entry = archiveEntry(sessionId);
     if (entry === undefined) return;
     const rowUpdatedAt = get().sessions.find((item) => item.sessionId === sessionId)?.updatedAt ?? 0;
     if (!(rowUpdatedAt > (entry.hostUpdatedAt ?? 0))) return;
     try {
-      const patched = await patchArchiveEntry(sessionId, { hostUpdatedAt: rowUpdatedAt });
-      if (patched !== null) putArchive(sessionId, patched);
+      const patched = await patchArchiveEntry(sessionId, { hostUpdatedAt: rowUpdatedAt }, scope);
+      if (patched !== null) putArchive(sessionId, patched, scope);
       clearArchiveBehind(sessionId);
     } catch {
       // 索引写不进去时下一次补齐还会再来一次。
@@ -2264,11 +2501,12 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
 
   /** 补一次增量：从最新一页往回翻到 lastSeq 接上为止（协议没有 afterSeq）。 */
   async function catchUpArchive(sessionId: string): Promise<void> {
+    const scope = archiveScopeKey();
     const found = archiveEntry(sessionId);
     const active = client;
     if (active === null || found === undefined) return;
     // 截断只是当时的判决：上限放得下了就先撤掉，再按原模式继续（0.4.82）。
-    const entry = found.truncated === true ? await liftArchiveTruncation(sessionId, found) : found;
+    const entry = found.truncated === true ? await liftArchiveTruncation(sessionId, found, scope) : found;
     if (entry.mode !== 'follow' || entry.truncated) return;
     // 打开的这条已经下载好了、而且在电脑上没有新内容：不要再为了「确认」
     // 把最新一页（最多 200 条消息，实测能到 5 MB 明文）重新拉回来解密。
@@ -2281,16 +2519,16 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       const result = await fetchIncrement((id, options) => active.history(id, options), sessionId, entry.lastSeq, {
         images: archiveImageResolver(new Map()),
       });
-      if (client !== active) return;
+      if (client !== active || activeHostId !== scope) return;
       if (result.gap) archiveNotice('档案可能缺少一段（离线期间），建议重新下载快照');
       noteArchiveLiveDurableEvents(sessionId, result.events);
-      if (result.items.length > 0) await appendArchiveItems(sessionId, result.items);
-      else await confirmArchiveFresh(sessionId);
+      if (result.items.length > 0) await appendArchiveItems(sessionId, result.items, scope);
+      else await confirmArchiveFresh(sessionId, scope);
     } catch (error) {
       // 宿主上这个会话已经没了（被删除/被归档）：每 15 s 再问一次没有意义，
       // 直接停止持续下载，已经存下来的档案留着当离线副本。
       if (isApiError(error) && error.code === 'session-not-found') {
-        await stopFollowing(sessionId, '电脑上这个对话已不存在，已停止持续下载');
+        await stopFollowing(sessionId, '电脑上这个对话已不存在，已停止持续下载', scope);
       }
       // 其它失败（断线、超时）留给下一次兜底扫描或回到前台。
     } finally {
@@ -2301,8 +2539,10 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
   /** 一次回合结束后延迟补一次（同一会话合并成一跳）。 */
   function scheduleArchiveCatchUp(sessionId: string, delayMs = 1200): void {
     if (archiveTimers.has(sessionId)) return;
+    const scope = archiveScopeKey();
     const timer = setTimeout(() => {
       archiveTimers.delete(sessionId);
+      if (scope !== archiveScopeKey()) return;
       void catchUpArchive(sessionId);
     }, delayMs);
     (timer as unknown as { unref?: () => void }).unref?.();
@@ -2319,7 +2559,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
   const autoFollowInFlight = new Set<string>();
   function scheduleAutoFollow(): void {
     if (client === null) return;
-    const global = archiveFollowAll();
+    const scope = archiveScopeKey();
+    const global = archiveFollowAll(scope);
     if (!global && !(projectCacheSize() > 0)) return;
     const archives = get().archives;
     for (const row of get().sessions) {
@@ -2327,7 +2568,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       if (typeof id !== 'string' || id.length === 0) continue;
       if (row.blank === true) continue;
       // 全局开关管所有项目；只开了某个项目时只管它自己的新会话。
-      if (!global && !isProjectFollowed(sessionProjectId(row))) continue;
+      if (!global && !isProjectFollowed(sessionProjectId(row), scope)) continue;
       if (autoFollowInFlight.has(id)) continue;
       if (archives[id] !== undefined) {
         // 已经有档案：以前直接跳过（怕覆盖用户单独停掉的那条）。现在只要不是用户
@@ -2341,6 +2582,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           projectKey: sessionProjectId(row),
         })
           .then((patched) => {
+            if (scope !== archiveScopeKey()) return undefined;
             if (patched?.mode === 'follow') return catchUpArchive(id);
             return undefined;
           })
@@ -2356,6 +2598,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         quiet: true,
       })
         .then(async (result) => {
+          if (scope !== archiveScopeKey()) return;
           // 新会话第一次只会写出快照（mode 默认 snapshot）；**总开关开着**
           // 就必须在这里补成 follow。否则「持续下载全部」对之后新建的会话
           // 只生效一次，后续一轮结束时不再追更。
@@ -2388,6 +2631,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    * 免得边下边删同一条。
    */
   async function pruneOrphanArchives(): Promise<number> {
+    const scope = archiveScopeKey();
     if (!get().archiveAutoOrphans) return 0;
     if (get().archiveJob !== undefined) return 0;
     const state = get();
@@ -2398,7 +2642,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       loading: state.sessionsLoading,
     });
     if (ids.length === 0) return 0;
-    const removed = await deleteArchives(ids);
+    const removed = await deleteArchives(ids, scope);
+    if (scope !== archiveScopeKey()) return removed;
     for (const id of ids) forgetArchiveLive(id, { clearFile: false });
     set((current) => {
       const next = { ...current.archives };
@@ -2499,6 +2744,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     input: SnapshotRunInput,
   ): Promise<SyncResult | null> {
     const active = client;
+    const scope = archiveScopeKey();
     if (active === null) throw new ApiError(0, 'unauthorized', '尚未连接 Host');
     const signal = input.signal ?? { cancelled: false };
     // 这一次补齐里同一张图只取一次（翻页会对同一批事件问好几遍）。
@@ -2518,22 +2764,22 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       percent: 0.4,
     });
     if (result.items.length === 0) return { entry: previous, added: 0, full: false };
-    if (client !== active) throw new ArchiveCancelledError('连接已切换');
+    if (client !== active || activeHostId !== scope) throw new ArchiveCancelledError('连接已切换');
     const plan = planAppend({
       // 同上：增量只追加，所以余量 = 上限 − 总占用（0.4.74）。
       currentBytes: 0,
       totalBytes: totalArchiveBytes(get().archives),
       items: result.items,
-      totalLimit: archiveTotalLimit(),
+      totalLimit: archiveTotalLimit(scope),
     });
     if (plan.items.length === 0) {
-      await markArchiveTruncated(sessionId, plan.reason);
+      await markArchiveTruncated(sessionId, plan.reason, scope);
       throw new ArchiveFullError(plan.reason);
     }
     publishArchiveWrite(sessionId, input.quiet === true, plan.items.length, previous.bytes + plan.bytes);
-    const appended = await appendArchiveEntries({ sessionId, items: plan.items });
-    if (appended.entry !== undefined) putArchive(sessionId, appended.entry);
-    if (appended.truncated) await markArchiveTruncated(sessionId, appended.reason);
+    const appended = await appendArchiveEntries({ sessionId, items: plan.items }, scope);
+    if (appended.entry !== undefined) putArchive(sessionId, appended.entry, scope);
+    if (appended.truncated) await markArchiveTruncated(sessionId, appended.reason, scope);
     return { entry: appended.entry ?? previous, added: appended.added, full: false };
   }
 
@@ -2543,6 +2789,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    */
   async function runFullSnapshot(sessionId: string, input: SnapshotRunInput): Promise<ArchiveEntry | null> {
     const active = client;
+    const scope = archiveScopeKey();
     if (active === null) throw new ApiError(0, 'unauthorized', '尚未连接 Host');
     const previous = get().archives[sessionId];
     const signal = input.signal ?? { cancelled: false };
@@ -2552,7 +2799,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       const others = totalArchiveBytes(get().archives) - (previous?.bytes ?? 0);
       // 一点余量都没有：直接说「满了」。否则会拉回一整页再裁成 0 条，界面变成
       // 「这个对话还没有内容」——明明是空间不够（0.4.74）。
-      const budget = archiveTotalLimit() - others;
+      const budget = archiveTotalLimit(scope) - others;
       if (Number.isFinite(budget) && budget <= 0) throw new ArchiveFullError('total-limit');
       // 一次快照里同一张图只取一次；取消后不再继续取图。
       const images = archiveImageResolver(new Map(), signal);
@@ -2561,13 +2808,13 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         byteBudget: budget,
         // 选了「无上限」就连翻页次数也不设限，否则超长对话仍会在第 120 页被截断
         // （0.4.71）。剩下的边界只有宿主的 hasMore 和用户自己按的取消。
-        ...(archiveTotalLimit() === ARCHIVE_LIMIT_UNLIMITED ? { maxPages: Number.POSITIVE_INFINITY } : {}),
+        ...(archiveTotalLimit(scope) === ARCHIVE_LIMIT_UNLIMITED ? { maxPages: Number.POSITIVE_INFINITY } : {}),
         signal,
         images,
         onPage: (progress) => publishArchiveFetch(sessionId, input.quiet === true, progress),
       });
       if (snapshot.cancelled || signal.cancelled) throw new ArchiveCancelledError('已取消');
-      if (client !== active) throw new ArchiveCancelledError('连接已切换');
+      if (client !== active || activeHostId !== scope) throw new ArchiveCancelledError('连接已切换');
       if (snapshot.items.length === 0) return null;
       // 下载途中被「删除已下载」打断：不要再把档案写回去。
       if (signal.cancelled) throw new ArchiveCancelledError('已删除');
@@ -2575,7 +2822,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         currentBytes: 0,
         totalBytes: others,
         items: snapshot.items,
-        totalLimit: archiveTotalLimit(),
+        totalLimit: archiveTotalLimit(scope),
       });
       if (plan.items.length === 0) throw new ArchiveFullError(plan.reason);
       publishArchiveWrite(sessionId, input.quiet === true, plan.items.length, plan.bytes);
@@ -2587,8 +2834,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         ...(hostId === undefined ? {} : { hostId }),
         items: plan.items,
         truncated: snapshot.truncated || plan.truncated,
-      });
-      putArchive(sessionId, entry);
+      }, scope);
+      putArchive(sessionId, entry, scope);
       // 整段都下来了：不再落后。
       clearArchiveBehind(sessionId);
       return entry;
@@ -2602,6 +2849,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    * `input.full` 明确要求整段重下；增量发现缺口时也退回整段。
    */
   async function runArchiveSync(sessionId: string, input: SnapshotRunInput): Promise<SyncResult> {
+    const scope = archiveScopeKey();
     const previous = get().archives[sessionId];
     const canIncrement = input.full !== true && previous !== undefined && previous.lastSeq > 0 && !previous.truncated;
     if (canIncrement) {
@@ -2613,6 +2861,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         archiveWrites.delete(sessionId);
       }
       if (incremented !== null) return incremented;
+      if (scope !== archiveScopeKey()) throw new ArchiveCancelledError('连接已切换');
       // 有缺口：整段重下（顺带把历史补全），并告诉用户为什么多花了流量。
       archiveNotice('档案缺了一段，正在重新下载完整对话');
     }
@@ -2629,7 +2878,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     markSessionOpened();
     // 离线档案：一有客户端就把索引读进内存（菜单要同步知道「有没有下载过」），
     // 并启动跟随用的兜底扫描。
-    void hydrateArchives();
+    // 索引本身按「哪台电脑」由 activateHostScope / rememberActiveHost 读取，
+    // 这里不读：connect() 时 activeHostId 还是上一台，读早了会拿错。
     startArchiveSweep();
     const offs: (() => void)[] = [];
 
@@ -2953,8 +3203,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           const next = opened.client;
           const host = await next.host();
           assertE2E(host);
+          // 已经确定要切到这台新电脑了：先清掉上一台留在内存里的档案状态。
+          resetArchiveHostState();
           attachClient(next);
-          next.connectEvents();
           // 永久性且可用的留下：正在用的 + 这次配对验证过的 + 宿主上报的；
           // 旧局域网的、临时隧道的（除非宿主此刻还在用）都丢掉。
           const all = pruneOrigins({
@@ -2980,6 +3231,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           await saveConnectionMeta(savedMeta);
           // 多电脑：配对成功就把这台电脑写进本机注册表（名字、地址、令牌）。
           await rememberActiveHost(host, savedMeta, result.token, opened.baseUrl, all);
+          // 注册表和作用域都切到新电脑之后再开事件流：open 事件会按当前电脑
+          // 读离线档案，开早了会读到上一台。
+          next.connectEvents();
           set((state) => ({
             connection: {
               ...state.connection,
@@ -3024,29 +3278,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     },
 
     restore() {
-      // 启动时先把离线档案索引读进内存：断网启动也要能在列表上看到「已下载」、
-      // 在菜单里看到「删除已下载」—— 那时候还不会有 attachClient。
-      void hydrateArchives();
-      // 用户设置的档案总量上限（默认 200 MB）。
-      void loadArchiveTotalLimit();
-      // 上次是否开着「持续下载全部」；开着就继续对新对话生效。
-      void loadArchiveFollowAll().then((enabled) => {
-        if (enabled) {
-          set({ archiveFollowAll: true });
-          scheduleAutoFollow();
-          reconcileArchiveLiveFollows();
-        }
-      });
-      // 自动删除失效档案（默认关）。
-      void loadArchiveAutoDeleteOrphans().then((enabled) => {
-        if (enabled) set({ archiveAutoOrphans: true });
-      });
-      // 哪些项目开着「持续下载整个项目」：新会话也要自动存。
-      void loadFollowedProjects().then((map) => {
-        set({ followProjects: map });
-        scheduleAutoFollow();
-        reconcileArchiveLiveFollows();
-      });
+      // 离线档案 / 下载设置按电脑分开，必须等 restore 确定「是哪台电脑」之后再读
+      // （见 activateHostScope）；这里不再提前加载全局值。
       // 用户上次「永久保存」的线路顺序（没有就是默认）。
       if (!linePrefsLoaded) {
         linePrefsLoaded = true;
@@ -3069,6 +3302,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           await saveHostToken(record.id, token);
           await upsertHost(record);
           activeHostId = record.id;
+          // 旧版全局数据归给这台（升级前唯一的一台）。
+          await migrateLegacyHostData(record.id);
+          await activateHostScope(record.id);
           await refreshHostSummaries({ [record.id]: true });
           return openStoredHost(meta, token);
         }
@@ -3082,12 +3318,29 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         }
         const defaultId = await loadDefaultHostId();
         set({ hosts: summarizeHosts(merged, { online: onlineMap, defaultHostId: defaultId, activeHostId }) });
+        // 旧版全局数据（档案 / 下载历史 / 持续下载开关……）归给升级前那台电脑。
+        // 优先用上次连接的 meta.hostId；没有就默认电脑；再没有就最近连接的一台。
+        const meta = await loadConnectionMeta();
+        const legacyOwner =
+          (meta?.hostId !== undefined
+            ? merged.find((record) => record.id === meta.hostId || record.hostId === meta.hostId)
+            : undefined) ??
+          (defaultId !== null ? merged.find((record) => record.id === defaultId) : undefined) ??
+          [...merged].sort((left, right) => (right.lastConnectedAt ?? 0) - (left.lastConnectedAt ?? 0))[0];
+        if (legacyOwner !== undefined) await migrateLegacyHostData(legacyOwner.id);
         const onlineRecords = merged.filter((record) => onlineMap[record.id] === true);
+        const defaultRecord = defaultId !== null ? merged.find((record) => record.id === defaultId) : undefined;
         let target: HostRecord | undefined;
-        if (defaultId !== null) target = onlineRecords.find((record) => record.id === defaultId);
-        if (target === undefined && onlineRecords.length === 1) target = onlineRecords[0];
+        if (defaultRecord !== undefined) {
+          // 用户设了默认电脑：就打开它，哪怕现在连不上（走离线快照），不换成别的电脑。
+          target = defaultRecord;
+        } else {
+          if (defaultId !== null) void saveDefaultHostId(null);
+          if (onlineRecords.length === 1) target = onlineRecords[0];
+        }
         if (target === undefined && onlineRecords.length > 1) {
-          // 多台同时在线、没有默认电脑：让用户在主页选。
+          // 没设默认、又有多台同时在线：让用户在主页选。
+          resetArchiveHostState();
           set({
             hostChooser: summarizeHosts(onlineRecords, { online: onlineMap, defaultHostId: defaultId, activeHostId }),
             sessionsLoading: false,
@@ -3095,9 +3348,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           return false;
         }
         if (target === undefined) {
-          // 都不在线：优先默认，其次上次连接的那台，走离线回退。
-          target = merged.find((record) => record.id === defaultId) ??
-            merged.find((record) => record.id === activeHostId) ??
+          // 没设默认、又都不在线：上次连接的那台，走离线回退。
+          target = merged.find((record) => record.id === activeHostId) ??
             [...merged].sort((left, right) => (right.lastConnectedAt ?? 0) - (left.lastConnectedAt ?? 0))[0];
         }
         if (target === undefined) return false;
@@ -3113,6 +3365,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           return false;
         }
         activeHostId = target.id;
+        // 先切到这台电脑自己的作用域（离线快照 / 离线档案都靠它），再尝试连接。
+        await activateHostScope(target.id);
         return openStoredHost(metaFromHost(target), token);
       })().finally(() => { restoreInFlight = null; });
       return restoreInFlight;
@@ -3208,6 +3462,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         }
       }
       detachClient();
+      // 离开当前这台：清掉它留在内存里的档案 / 下载任务 / 设置（磁盘上各自保留）。
+      resetArchiveHostState();
       const currentHostId = activeHostId;
       activeDeviceId = undefined;
       if (currentHostId !== undefined) {
@@ -3243,10 +3499,13 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         if (remaining.length > 0) {
           const next = remaining.find((record) => record.id === (defaultId === currentHostId ? null : defaultId)) ?? remaining[0];
           if (next !== undefined) await get().actions.switchHost(next.id);
+        } else {
+          setActiveHostKey(undefined);
         }
         return;
       }
       await Promise.all([clearToken(), clearConnectionMeta(), clearOfflineSnapshot()]);
+      setActiveHostKey(undefined);
       set({
         connection: { status: 'idle' },
         sessions: [],
@@ -3292,6 +3551,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         }
       }
       detachClient();
+      resetArchiveHostState();
       set({
         connection: { status: 'idle' },
         sessions: [],
@@ -3311,8 +3571,10 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         hostChooser: undefined,
       });
       activeHostId = id;
+      setActiveHostKey(id);
       const defaultId = await loadDefaultHostId();
       set({ hosts: summarizeHosts(records, { online: hostOnlineMap(), defaultHostId: defaultId, activeHostId: id }) });
+      await activateHostScope(id);
       await openStoredHost(metaFromHost(record), token);
     },
 
@@ -3346,6 +3608,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       if (defaultId === id) await saveDefaultHostId(null);
       if (id === activeHostId) {
         activeHostId = undefined;
+        resetArchiveHostState();
+        setActiveHostKey(undefined);
         set({
           hosts: summarizeHosts(remaining, {
             online: hostOnlineMap(),
@@ -4191,6 +4455,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
 
     async archiveDownload(sessionId, mode) {
       requireClient();
+      const scope = archiveScopeKey();
       const row = get().sessions.find((item) => item.sessionId === sessionId);
       const signal = { cancelled: false };
       archiveSignal = signal;
@@ -4201,6 +4466,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       try {
         // 有档案就只补新的（省流量）；没有就整段存。forceFull 由「重新下载完整对话」传入。
         const result = await runArchiveSync(sessionId, { mode, title, projectId: row?.workspaceId ?? null, signal });
+        if (scope !== archiveScopeKey()) return;
         if (result.entry === null) {
           set({ archiveJob: undefined });
           archiveNotice('这个对话还没有内容');
@@ -4214,22 +4480,24 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           projectKey: row ? sessionProjectId(row) : undefined,
           force: mode === 'follow',
         });
+        if (scope !== archiveScopeKey()) return;
         if (patched !== null) final = patched;
         set({ archiveJob: undefined });
         if (final.mode === 'follow') {
           archiveNotice('已开始持续下载（' + archiveSizeLabel(final) + '）');
         } else if (result.added === 0) {
           // 刚确认过没有新内容：推进水位线，角标才不会一直说「有新内容」。
-          await confirmArchiveFresh(sessionId);
+          await confirmArchiveFresh(sessionId, scope);
           archiveNotice('已是最新（' + archiveSizeLabel(final) + '）');
         } else if (result.full) {
           archiveNotice('已保存离线档案（' + archiveSizeLabel(final) + '）');
         } else {
           archiveNotice('已下载新内容 +' + result.added + ' 条（共 ' + archiveSizeLabel(final) + '）');
         }
-        if (final.mode !== 'follow') forgetArchiveLive(sessionId);
+        if (final.mode !== 'follow') forgetArchiveLive(sessionId, { hostKey: scope });
         reconcileArchiveLiveFollows();
       } catch (error) {
+        if (scope !== archiveScopeKey()) return;
         set({ archiveJob: undefined });
         if (error instanceof ArchiveCancelledError || signal.cancelled) {
           archiveNotice('已取消下载对话');
@@ -4245,6 +4513,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
 
     async archiveRedownload(sessionId) {
       requireClient();
+      const scope = archiveScopeKey();
       const row = get().sessions.find((item) => item.sessionId === sessionId);
       const signal = { cancelled: false };
       archiveSignal = signal;
@@ -4260,6 +4529,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           signal,
           full: true,
         });
+        if (scope !== archiveScopeKey()) return;
         // 「重新下载完整对话」也要看开关：开着持续就别把这条降回快照（0.4.83）。
         const patched = result.entry === null
           ? null
@@ -4272,9 +4542,10 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         archiveNotice(
           final === null ? '这个对话还没有内容' : '已重新下载完整对话（' + archiveSizeLabel(final) + '）',
         );
-        if (final !== null && final.mode !== 'follow') forgetArchiveLive(sessionId);
+        if (final !== null && final.mode !== 'follow') forgetArchiveLive(sessionId, { hostKey: scope });
         reconcileArchiveLiveFollows();
       } catch (error) {
+        if (scope !== archiveScopeKey()) return;
         set({ archiveJob: undefined });
         if (error instanceof ArchiveCancelledError || signal.cancelled) {
           archiveNotice('已取消下载对话');
@@ -4289,37 +4560,41 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     },
 
     async archiveStopFollow(sessionId) {
+      const scope = archiveScopeKey();
       try {
         // 记下「用户单独停过这条」：总开关开着时也不会被自动转回持续（0.4.83）。
-        const patched = await patchArchiveEntry(sessionId, { mode: 'snapshot', followStopped: true });
-        if (patched !== null) putArchive(sessionId, patched);
+        const patched = await patchArchiveEntry(sessionId, { mode: 'snapshot', followStopped: true }, scope);
+        if (patched !== null) putArchive(sessionId, patched, scope);
       } catch (error) {
         archiveNotice('停止持续下载失败：' + describeError(error));
         return;
       }
-      forgetArchiveLive(sessionId);
+      forgetArchiveLive(sessionId, { hostKey: scope });
       reconcileArchiveLiveFollows();
-      archiveNotice('已停止持续下载');
+      if (scope === archiveScopeKey()) archiveNotice('已停止持续下载');
     },
 
     async archiveDelete(sessionId) {
+      const scope = archiveScopeKey();
       const job = get().archiveJob;
       // 正在下这条：先叫停，别让它写完之后又冒出一个索引项。
       if (job !== undefined && job.kind === 'session' && job.sessionId === sessionId) archiveSignal.cancelled = true;
       try {
-        await deleteArchive(sessionId);
+        await deleteArchive(sessionId, scope);
       } finally {
-        dropArchive(sessionId);
+        dropArchive(sessionId, scope);
         clearArchiveBehind(sessionId);
-        forgetArchiveLive(sessionId, { clearFile: false });
+        forgetArchiveLive(sessionId, { clearFile: false, hostKey: scope });
       }
       reconcileArchiveLiveFollows();
-      archiveNotice('已删除离线档案');
+      if (scope === archiveScopeKey()) archiveNotice('已删除离线档案');
     },
 
     async archiveDeleteMany(sessionIds) {
+      const scope = archiveScopeKey();
       const ids = [...new Set(sessionIds)];
-      const removed = await deleteArchives(ids);
+      const removed = await deleteArchives(ids, scope);
+      if (scope !== archiveScopeKey()) return removed;
       for (const id of ids) forgetArchiveLive(id, { clearFile: false });
       set((state) => {
         const next = { ...state.archives };
@@ -4331,12 +4606,16 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         return { archives: next, archiveBehind: behind };
       });
       reconcileArchiveLiveFollows();
-      archiveNotice(removed > 0 ? '已删除 ' + removed + ' 个离线档案' : '这些对话没有离线档案');
+      if (scope === archiveScopeKey()) {
+        archiveNotice(removed > 0 ? '已删除 ' + removed + ' 个离线档案' : '这些对话没有离线档案');
+      }
       return removed;
     },
 
     async archiveSetProjectFollow(projectId, name, rows, enabled) {
-      const map = await saveFollowedProject(projectId, enabled);
+      const scope = archiveScopeKey();
+      const map = await saveFollowedProject(projectId, enabled, scope);
+      if (scope !== archiveScopeKey()) return;
       set({ followProjects: map });
       if (enabled) {
         if (rows.length > 0) {
@@ -4352,8 +4631,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     },
 
     async setArchiveFollowAll(enabled) {
+      const scope = archiveScopeKey();
       set({ archiveFollowAll: enabled });
-      void saveArchiveFollowAll(enabled);
+      void saveArchiveFollowAll(enabled, scope);
       if (enabled) {
         // 先把现在这些全部转成持续，再让以后新建的也自动进来。
         if (get().sessions.length > 0) {
@@ -4369,8 +4649,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     },
 
     async setArchiveAutoDeleteOrphans(enabled) {
+      const scope = archiveScopeKey();
       set({ archiveAutoOrphans: enabled });
-      void saveArchiveAutoDeleteOrphans(enabled);
+      void saveArchiveAutoDeleteOrphans(enabled, scope);
       // 刚勾上就立刻清一次，用户不用等到下次刷新。
       if (enabled) await pruneOrphanArchives().catch(() => undefined);
     },
@@ -4380,9 +4661,10 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
      * 以前那个截断标记是永久的，调大上限也下不动。
      */
     async setArchiveLimit(bytes) {
-      const previous = archiveTotalLimit();
-      const applied = await saveArchiveTotalLimit(bytes);
-      if (applied > previous) await resumeLiftedArchives();
+      const scope = archiveScopeKey();
+      const previous = archiveTotalLimit(scope);
+      const applied = await saveArchiveTotalLimit(bytes, scope);
+      if (applied > previous) await resumeLiftedArchives(scope);
       return applied;
     },
 
@@ -4396,6 +4678,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       const list = rows.filter((row) => typeof row.sessionId === 'string' && row.sessionId.length > 0);
       if (list.length === 0) return { total: 0, done: 0, skipped: 0, failed: 0, cancelled: false };
       requireClient();
+      const scope = archiveScopeKey();
       const signal = { cancelled: false };
       archiveSignal = signal;
       let done = 0;
@@ -4418,7 +4701,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       publish();
       try {
         for (const row of list) {
-          if (signal.cancelled) break;
+          if (signal.cancelled || scope !== archiveScopeKey()) break;
           const title = row.title?.trim() || archiveEntry(row.sessionId)?.title || '未命名对话';
           publish(title);
           // 空会话（刚建没发过消息）直接跳过：存一份 0 条的档案只会占索引。
@@ -4437,6 +4720,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
               signal,
               full: options?.full === true,
             });
+            if (scope !== archiveScopeKey()) break;
             if (result.entry === null) {
               skipped += 1;
             } else {
@@ -4455,33 +4739,40 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           publish();
         }
       } finally {
-        set({ archiveJob: undefined });
+        if (scope === archiveScopeKey()) set({ archiveJob: undefined });
         const tail = [
           done + '/' + list.length,
           skipped > 0 ? '跳过 ' + skipped : '',
           failed > 0 ? failed + ' 个失败' : '',
         ].filter((part) => part.length > 0).join('，');
-        archiveNotice(
-          signal.cancelled
-            ? '已取消（完成 ' + tail + '）'
-            : '项目' + (mode === 'follow' ? '持续下载已开启' : '下载完成') + ' ' + tail,
-        );
+        if (scope === archiveScopeKey()) {
+          archiveNotice(
+            signal.cancelled
+              ? '已取消（完成 ' + tail + '）'
+              : '项目' + (mode === 'follow' ? '持续下载已开启' : '下载完成') + ' ' + tail,
+          );
+        }
         reconcileArchiveLiveFollows();
       }
       return { total: list.length, done, skipped, failed, cancelled: signal.cancelled };
     },
 
     async archiveDeleteAll() {
+      const scope = archiveScopeKey();
       archiveSignal.cancelled = true;
-      const removed = await deleteAllArchives();
+      const removed = await deleteAllArchives(scope);
+      if (scope !== archiveScopeKey()) return removed;
       forgetAllArchiveLive({ clearFile: false });
       set({ archives: {}, archiveBehind: {} });
       reconcileArchiveLiveFollows();
-      archiveNotice(removed > 0 ? '已清空 ' + removed + ' 个离线档案' : '没有离线档案');
+      if (scope === archiveScopeKey()) {
+        archiveNotice(removed > 0 ? '已清空 ' + removed + ' 个离线档案' : '没有离线档案');
+      }
       return removed;
     },
 
     async archiveStopFollowMany(sessionIds) {
+      const scope = archiveScopeKey();
       const ids = [...new Set(sessionIds)];
       let changed = 0;
       const stopped: string[] = [];
@@ -4489,9 +4780,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         const entry = get().archives[id];
         if (entry === undefined || entry.mode !== 'follow') continue;
         try {
-          const patched = await patchArchiveEntry(id, { mode: 'snapshot' });
+          const patched = await patchArchiveEntry(id, { mode: 'snapshot' }, scope);
           if (patched !== null) {
-            putArchive(id, patched);
+            putArchive(id, patched, scope);
             changed += 1;
             stopped.push(id);
           }
@@ -4499,9 +4790,11 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           // 一条失败不影响其它；提示里说明条数即可。
         }
       }
-      for (const id of stopped) forgetArchiveLive(id);
+      for (const id of stopped) forgetArchiveLive(id, { hostKey: scope });
       reconcileArchiveLiveFollows();
-      archiveNotice(changed > 0 ? '已停止 ' + changed + ' 个对话的持续下载' : '这些对话没有在持续下载');
+      if (scope === archiveScopeKey()) {
+        archiveNotice(changed > 0 ? '已停止 ' + changed + ' 个对话的持续下载' : '这些对话没有在持续下载');
+      }
       return changed;
     },
 
@@ -4515,6 +4808,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     },
 
     async archiveCatchUp(sessionId) {
+      const scope = archiveScopeKey();
       if (sessionId !== undefined) {
         await catchUpArchive(sessionId);
         return;
@@ -4523,19 +4817,24 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         .filter(([, entry]) => entry.mode === 'follow' && !entry.truncated)
         .map(([id]) => id);
       for (const id of ids) {
+        if (scope !== archiveScopeKey()) return;
         if (get().archives[id] === undefined) continue;
         await catchUpArchive(id);
       }
     },
 
     async refreshArchives() {
-      await hydrateArchives();
+      const scope = archiveScopeKey();
+      await hydrateArchives(scope);
+      if (scope !== archiveScopeKey()) return;
       // 打开设置页时如果已开着自动清理，顺便清一次（列表已加载的前提下）。
       void pruneOrphanArchives();
     },
 
     async refreshDrafts() {
+      const scope = getActiveHostKey();
       const ids = await listDraftSessionIds();
+      if (scope !== getActiveHostKey()) return;
       const next: Record<string, true> = {};
       for (const id of ids) next[id] = true;
       set({ draftIds: next });

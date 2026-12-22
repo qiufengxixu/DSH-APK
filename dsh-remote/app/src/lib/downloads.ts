@@ -21,7 +21,15 @@ import { Platform } from 'react-native';
 
 import { resumePlan, sizeVerdict } from './download-resume';
 import { probeFileSize } from './file-size';
-import { getKnownHostOrigins, getSecureChannel, isHostV1Url, splitHostUrl } from './secure-session';
+import { getActiveHostKey, hostScopedKey, sanitizeHostScope } from './host-scope';
+import { DOWNLOAD_HISTORY_KEY_PREFIX, LEGACY_DOWNLOAD_HISTORY_KEY } from './download-scope';
+import {
+  getKnownHostOrigins,
+  getSecureChannel,
+  isHostV1Url,
+  splitHostUrl,
+  type SecureChannel,
+} from './secure-session';
 
 import {
   DOWNLOAD_FOLDER,
@@ -50,7 +58,6 @@ export * from './download-files';
 export * from './download-history';
 
 const SETTINGS_KEY = 'dshremote_download_v1';
-const HISTORY_KEY = 'dshremote_downloads_v1';
 /**
  * Files up to this size are copied into a picked folder as one base64 string.
  * Above it the encode would cost several times the file size in JS memory — the
@@ -206,6 +213,18 @@ export interface SaveDownloadOptions {
 export type SaveStage = 'transfer' | 'write';
 
 /**
+ * 一次保存开始时绑定的电脑上下文（用户 2026-12-22）。
+ *
+ * 下载可能在多台电脑之间切换之后才重试：如果每次重试都重新取「当前」加密通道，
+ * 旧电脑的 URL 会被新电脑的通道判断成第三方链接（明文 + 旧 token），或者拿错
+ * 通道。所以整次保存固定用开始那一刻的通道和 hostKey，切换电脑不会把它弄坏。
+ */
+interface DownloadContext {
+  secure: SecureChannel | null;
+  hostKey: string;
+}
+
+/**
  * Where the bar sits when the transfer hands over to writing the folder copy.
  *
  * A save into the picked folder is two passes over the same bytes: the network
@@ -234,10 +253,11 @@ export async function saveDownload(
   if (!/^https?:\/\//i.test(url)) throw new DownloadError('unsupported', '这个链接不能保存到手机');
   const name = sanitizeFilename(input.filename || filenameFromUrl(url));
   const settings = await getDownloadSettings();
+  const context: DownloadContext = { secure: getSecureChannel(), hostKey: getActiveHostKey() };
   const saved = downloadTarget(settings, Platform.OS) === 'directory' && settings.directory
-    ? await saveIntoDirectory(settings.directory, name, { ...input, url }, options)
-    : await saveWithShareSheet(name, { ...input, url }, options);
-  await rememberDownload(saved);
+    ? await saveIntoDirectory(settings.directory, name, { ...input, url }, options, context)
+    : await saveWithShareSheet(name, { ...input, url }, options, context);
+  await rememberDownload(saved, context.hostKey);
   return saved;
 }
 
@@ -296,6 +316,7 @@ async function saveIntoDirectory(
   name: string,
   input: SaveDownloadInput & { url: string },
   options?: SaveDownloadOptions | null,
+  context?: DownloadContext,
 ): Promise<SavedDownload> {
   const mime = input.mime ?? mimeForFilename(name);
   const tree = openTree(directory.uri);
@@ -305,7 +326,7 @@ async function saveIntoDirectory(
   // only created once the download exists, so a cancelled or failed download
   // never leaves an empty file in the user's folder.
   const transfer = phaseProgress(options?.onProgress, 0, WRITE_PHASE_START, true);
-  const temp = await downloadToCache(input, transfer ? { ...options, onProgress: transfer } : options);
+  const temp = await downloadToCache(input, transfer ? { ...options, onProgress: transfer } : options, undefined, context);
   let target: File | undefined;
   let copied = false;
   try {
@@ -400,6 +421,7 @@ async function saveWithShareSheet(
   name: string,
   input: SaveDownloadInput & { url: string },
   options?: SaveDownloadOptions | null,
+  context?: DownloadContext,
 ): Promise<SavedDownload> {
   const folder = new Directory(Paths.document, DOWNLOAD_FOLDER);
   try {
@@ -413,7 +435,7 @@ async function saveWithShareSheet(
   try {
     // Same resumable path as a SAF save, written straight into the final file:
     // a dropped transfer leaves its bytes there and the retry asks for the tail.
-    saved = await downloadToCache(input, options, target);
+    saved = await downloadToCache(input, options, target, context);
     options?.onProgress?.(1);
   } catch (error) {
     // A cancelled download leaves a partial file behind: remove it.
@@ -459,6 +481,7 @@ async function downloadToCache(
   input: SaveDownloadInput & { url: string },
   options?: SaveDownloadOptions | null,
   destination?: File,
+  context?: DownloadContext,
 ): Promise<File> {
   // A share-sheet save writes straight into the file the sheet will show; a SAF
   // save assembles a cache copy first because content:// cannot be streamed into.
@@ -468,7 +491,7 @@ async function downloadToCache(
   let lastError: unknown = null;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await downloadAttempt(input, partial, expected, options);
+      return await downloadAttempt(input, partial, expected, options, context);
     } catch (error) {
       if (wasAborted(error, options?.signal)) {
         deleteQuietly(partial);
@@ -532,20 +555,24 @@ async function downloadAttempt(
   partial: File,
   expected: number | undefined,
   options?: SaveDownloadOptions | null,
+  context?: DownloadContext,
 ): Promise<File> {
   let have = fileSize(partial) ?? 0;
   const headers: Record<string, string> = { ...(input.headers ?? {}) };
   const streaming = await streamFetch();
   // 本机电脑端的文件走端到端加密通道（/v1/e2e/blob）：native 下载器和
   // expo/fetch 都解不了密，只能用 secure-session 返回的解密流。
-  const secure = getSecureChannel();
-  const hostOrigins = secure !== null ? secure.origins : getKnownHostOrigins();
-  const hostUrl = isHostV1Url(input.url, hostOrigins);
-  // 主机地址在加密通道重建的空档也不能退回明文下载（那会把 token 发出去）。
-  if (hostUrl && secure === null) {
+  // 用保存开始时绑定的通道，而不是「现在」的通道：中途切了电脑也不能拿错。
+  const secure = context !== undefined ? context.secure : getSecureChannel();
+  // 只要 URL 属于任何一台配对过的电脑，就必须走它自己的加密通道；当前绑定的通道
+  // 不匹配时宁可报错也不退回明文（那会把 token 发出去）。
+  const knownHostOrigins = getKnownHostOrigins();
+  const hostUrl = isHostV1Url(input.url, knownHostOrigins) ||
+    (secure !== null && isHostV1Url(input.url, secure.origins));
+  const secureParts = secure !== null ? splitHostUrl(input.url, secure.origins) : null;
+  if (hostUrl && secureParts === null) {
     throw new DownloadError('network', '正在重新建立加密连接，请稍后重试');
   }
-  const secureParts = hostUrl && secure !== null ? splitHostUrl(input.url, hostOrigins) : null;
   // Nothing to resume: hand the whole transfer to the native downloader.
   //
   // The JS streaming loop below costs one bridge crossing per chunk and measured
@@ -776,9 +803,19 @@ export async function openSavedDownload(path: string): Promise<void> {
 }
 
 /** The stored list, newest first (never throws). */
-export async function loadDownloadHistory(): Promise<DownloadRecord[]> {
+export async function loadDownloadHistory(hostKey?: string): Promise<DownloadRecord[]> {
+  const scope = sanitizeHostScope(hostKey ?? getActiveHostKey());
   try {
-    const raw = await AsyncStorage.getItem(HISTORY_KEY);
+    let raw = await AsyncStorage.getItem(hostScopedKey(DOWNLOAD_HISTORY_KEY_PREFIX, scope));
+    if (raw === null) {
+      // 旧版只有一份全局历史：第一次读时归给这台电脑。
+      const legacy = await AsyncStorage.getItem(LEGACY_DOWNLOAD_HISTORY_KEY);
+      if (legacy !== null) {
+        raw = legacy;
+        await AsyncStorage.setItem(hostScopedKey(DOWNLOAD_HISTORY_KEY_PREFIX, scope), legacy);
+        await AsyncStorage.removeItem(LEGACY_DOWNLOAD_HISTORY_KEY);
+      }
+    }
     return raw ? readDownloadRecords(raw) : [];
   } catch {
     return [];
@@ -786,16 +823,20 @@ export async function loadDownloadHistory(): Promise<DownloadRecord[]> {
 }
 
 /** Persists the list (capped); a failed write must not break saving. */
-export async function saveDownloadHistory(list: readonly DownloadRecord[]): Promise<void> {
+export async function saveDownloadHistory(list: readonly DownloadRecord[], hostKey?: string): Promise<void> {
+  const scope = sanitizeHostScope(hostKey ?? getActiveHostKey());
   try {
-    await AsyncStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, DOWNLOAD_HISTORY_LIMIT)));
+    await AsyncStorage.setItem(
+      hostScopedKey(DOWNLOAD_HISTORY_KEY_PREFIX, scope),
+      JSON.stringify(list.slice(0, DOWNLOAD_HISTORY_LIMIT)),
+    );
   } catch {
     // History is a convenience only.
   }
 }
 
 /** Appends one successful save (newest first, capped). */
-async function rememberDownload(saved: SavedDownload): Promise<void> {
+async function rememberDownload(saved: SavedDownload, hostKey?: string): Promise<void> {
   const record: DownloadRecord = {
     id: randomUuid(),
     name: saved.name,
@@ -804,24 +845,24 @@ async function rememberDownload(saved: SavedDownload): Promise<void> {
     at: Date.now(),
     target: saved.location === 'directory' ? 'folder' : 'share',
   };
-  const list = await loadDownloadHistory();
-  await saveDownloadHistory(appendDownloadRecord(list, record));
+  const list = await loadDownloadHistory(hostKey);
+  await saveDownloadHistory(appendDownloadRecord(list, record), hostKey);
 }
 
 /**
  * The stored list with entries whose file disappeared dropped — silently, and
  * persisted so the pruned list stays pruned.
  */
-export async function loadPrunedDownloadHistory(): Promise<DownloadRecord[]> {
-  const list = await loadDownloadHistory();
+export async function loadPrunedDownloadHistory(hostKey?: string): Promise<DownloadRecord[]> {
+  const list = await loadDownloadHistory(hostKey);
   const alive = pruneDownloadRecords(list, downloadFileExists);
-  if (alive.length !== list.length) await saveDownloadHistory(alive);
+  if (alive.length !== list.length) await saveDownloadHistory(alive, hostKey);
   return alive;
 }
 
 /** Deletes the file (best effort) and its record; returns the new list. */
-export async function deleteDownloadRecord(id: string): Promise<DownloadRecord[]> {
-  const list = await loadDownloadHistory();
+export async function deleteDownloadRecord(id: string, hostKey?: string): Promise<DownloadRecord[]> {
+  const list = await loadDownloadHistory(hostKey);
   const target = list.find((entry) => entry.id === id);
   if (target) {
     try {
@@ -832,14 +873,15 @@ export async function deleteDownloadRecord(id: string): Promise<DownloadRecord[]
     }
   }
   const next = removeDownloadRecord(list, id);
-  await saveDownloadHistory(next);
+  await saveDownloadHistory(next, hostKey);
   return next;
 }
 
 /** Clears the list only; the files stay on the phone. */
-export async function clearDownloadHistory(): Promise<void> {
+export async function clearDownloadHistory(hostKey?: string): Promise<void> {
+  const scope = sanitizeHostScope(hostKey ?? getActiveHostKey());
   try {
-    await AsyncStorage.removeItem(HISTORY_KEY);
+    await AsyncStorage.removeItem(hostScopedKey(DOWNLOAD_HISTORY_KEY_PREFIX, scope));
   } catch {
     // Nothing to clear.
   }

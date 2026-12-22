@@ -940,8 +940,8 @@ test('hello adopts wanted background subscriptions and closes stale ones', async
 test('a project-followed snapshot archive is converted even when only workspaceId is stored', async () => {
   const h = harness();
   const entry = { ...archiveEntry('snapshot') };
-  h.storage.set('dshremote_archive_follow_projects_v1', JSON.stringify(['workspace:ws-1']));
-  h.storage.set('dshremote_archives_v1', JSON.stringify({ a: entry }));
+  h.storage.set('dshremote_archive_follow_projects_v2:host', JSON.stringify(['workspace:ws-1']));
+  h.storage.set('dshremote_archives_v2:host', JSON.stringify({ a: entry }));
   await h.actions.restore();
   await new Promise((resolve) => setTimeout(resolve, 20));
   const client = h.FakeClient.latest;
@@ -1019,10 +1019,10 @@ function memoryFileSystem() {
 test('assistant stream frames are written to the live sidecar and cleared by a final event', async () => {
   const fs = memoryFileSystem();
   const h = harness({ fileSystem: fs.module });
-  const entry = { ...archiveEntry('follow'), file: 'archives/b.jsonl' };
+  const entry = { ...archiveEntry('follow'), file: 'archives/host/b.jsonl' };
   // hydrateArchives() 从 AsyncStorage 读索引；旁路写入还会在 archives 模块里
   // 查同一条，所以两边都要有它。
-  h.storage.set('dshremote_archives_v1', JSON.stringify({ b: entry }));
+  h.storage.set('dshremote_archives_v2:host', JSON.stringify({ b: entry }));
   await h.actions.restore();
   await tick();
   const client = h.FakeClient.latest;
@@ -1044,7 +1044,7 @@ test('assistant stream frames are written to the live sidecar and cleared by a f
       chunk: { type: 'text-delta', text: '已经显示出来' },
     },
   });
-  const path = 'file:///document/archives/b.jsonl.live.json';
+  const path = 'file:///document/archives/host/b.jsonl.live.json';
   await new Promise((resolve) => setTimeout(resolve, 450));
   assert.ok(fs.files.has(path), 'streaming text should be on disk before assistant/message arrives');
   const live = JSON.parse(fs.files.get(path));

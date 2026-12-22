@@ -23,10 +23,16 @@
 
 import type { SessionEvent } from './types.ts';
 
-/** AsyncStorage key：唯一的索引记录（会话 id -> ArchiveEntry）。 */
+/**
+ * 旧版（按电脑分开之前）的唯一索引 key。现在只用于一次性迁移：
+ * 读出来后按 entry.hostId 拆到各自的 `dshremote_archives_v2:<hostKey>`。
+ */
 export const ARCHIVE_INDEX_KEY = 'dshremote_archives_v1';
 
-/** `Paths.document` 下的文件夹名。 */
+/** 按电脑分开的索引 key 前缀：完整 key 是 `<前缀>:<hostKey>`。 */
+export const ARCHIVE_INDEX_PREFIX = 'dshremote_archives_v2';
+
+/** `Paths.document` 下的文件夹名（每台电脑再分一个子目录）。 */
 export const ARCHIVE_DIR = 'archives';
 
 /** 单会话上限（默认 ~8 MB，设置里可改）。 */

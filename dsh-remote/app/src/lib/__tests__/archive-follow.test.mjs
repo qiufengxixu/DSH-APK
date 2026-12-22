@@ -34,10 +34,10 @@ test('the switch defaults to off and round-trips through storage', async () => {
   assert.equal(await mod.loadArchiveFollowAll(), false);
   await mod.saveArchiveFollowAll(true);
   assert.equal(mod.archiveFollowAll(), true);
-  assert.equal(store.get('dshremote_archive_follow_all_v1'), '1');
+  assert.equal(store.get('dshremote_archive_follow_all_v2:local'), '1');
   await mod.saveArchiveFollowAll(false);
   assert.equal(mod.archiveFollowAll(), false);
-  assert.equal(store.has('dshremote_archive_follow_all_v1'), false, '关掉时删键，不留垃圾');
+  assert.equal(store.has('dshremote_archive_follow_all_v2:local'), false, '关掉时删键，不留垃圾');
 });
 
 test('a previously saved "on" is read back on launch', async () => {
@@ -147,11 +147,11 @@ test('turning the switch on and off only looks at the switch itself', async () =
   assert.equal(store.getState().archiveFollowAll, false);
   await actions.setArchiveFollowAll(true);
   assert.equal(store.getState().archiveFollowAll, true);
-  assert.equal(storage.get('dshremote_archive_follow_all_v1'), '1');
+  assert.equal(storage.get('dshremote_archive_follow_all_v2:local'), '1');
   // 没有会话时不需要联网也能开关（离线也能先把意愿记下）
   await actions.setArchiveFollowAll(false);
   assert.equal(store.getState().archiveFollowAll, false);
-  assert.equal(storage.has('dshremote_archive_follow_all_v1'), false);
+  assert.equal(storage.has('dshremote_archive_follow_all_v2:local'), false);
 });
 
 /* ----------------------- 0.4.83：「清空重下」不能把持续下载弄丢（bug 回归） */
@@ -205,7 +205,7 @@ test('总开关开着时，「下载」新建的档案直接就是持续（不�
   await h.actions.archiveDownload('a', 'snapshot');
   assert.equal(h.store.getState().archives.a.mode, 'follow', '开关开着 → 应该转成持续');
   assert.equal(h.store.getState().archives.a.followStopped, undefined);
-  const index = JSON.parse(h.storage.get('dshremote_archives_v1'));
+  const index = JSON.parse(h.storage.get('dshremote_archives_v2:host'));
   assert.equal(index.a.mode, 'follow', '索引里也得是持续（重启后才不会丢）');
 });
 

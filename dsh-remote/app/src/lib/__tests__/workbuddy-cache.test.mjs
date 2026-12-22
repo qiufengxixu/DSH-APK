@@ -82,7 +82,7 @@ test('a saved check round-trips through storage', async () => {
   const { mod, store } = loader();
   assert.equal(await mod.loadWorkBuddyCheck(), undefined, '没存过就是 undefined');
   await mod.saveWorkBuddyCheck(CHECK);
-  assert.ok(store.has('dshremote_workbuddy_check_v1'));
+  assert.ok(store.has('dshremote_workbuddy_check_v2:local'));
   assert.equal(mod.lastWorkBuddyCheck().checkedAt, CHECK.checkedAt, '同步读立刻可用');
   const loaded = await mod.loadWorkBuddyCheck();
   assert.deepEqual(loaded, CHECK);
@@ -92,14 +92,14 @@ test('clearing removes the record', async () => {
   const { mod, store } = loader();
   await mod.saveWorkBuddyCheck(CHECK);
   await mod.clearWorkBuddyCheck();
-  assert.equal(store.has('dshremote_workbuddy_check_v1'), false);
+  assert.equal(store.has('dshremote_workbuddy_check_v2:local'), false);
   assert.equal(mod.lastWorkBuddyCheck(), undefined);
 });
 
 test('a corrupt or foreign record is ignored instead of throwing', async () => {
-  const { mod } = loader({ dshremote_workbuddy_check_v1: '{"nope":true}' });
+  const { mod } = loader({ 'dshremote_workbuddy_check_v2:local': '{"nope":true}' });
   assert.equal(await mod.loadWorkBuddyCheck(), undefined);
-  const { mod: brokenMod } = loader({ dshremote_workbuddy_check_v1: 'not json' }, true);
+  const { mod: brokenMod } = loader({ 'dshremote_workbuddy_check_v2:local': 'not json' }, true);
   assert.equal(await brokenMod.loadWorkBuddyCheck(), undefined);
   await brokenMod.saveWorkBuddyCheck(CHECK);
   assert.equal(brokenMod.lastWorkBuddyCheck().checkedAt, CHECK.checkedAt, '写失败也保留这次运行的值');

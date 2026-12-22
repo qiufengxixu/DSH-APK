@@ -265,7 +265,7 @@ test('opening the history prunes files that are gone, silently', async () => {
   const storage = new Map();
   const load = loader(fs, storage);
   const { loadPrunedDownloadHistory } = load('downloads');
-  storage.set('dshremote_downloads_v1', JSON.stringify([
+  storage.set('dshremote_downloads_v2:local', JSON.stringify([
     { id: 'a', name: 'a.apk', path: 'file:///documents/downloads/a.apk', at: 2, target: 'share' },
     { id: 'b', name: 'b.apk', path: 'file:///documents/downloads/b.apk', at: 1, target: 'share' },
   ]));
@@ -273,7 +273,7 @@ test('opening the history prunes files that are gone, silently', async () => {
   const kept = await loadPrunedDownloadHistory();
   assert.deepEqual(kept.map((entry) => entry.id), ['a']);
   assert.deepEqual(
-    JSON.parse(storage.get('dshremote_downloads_v1')).map((entry) => entry.id),
+    JSON.parse(storage.get('dshremote_downloads_v2:local')).map((entry) => entry.id),
     ['a'],
     'the pruned list is persisted',
   );

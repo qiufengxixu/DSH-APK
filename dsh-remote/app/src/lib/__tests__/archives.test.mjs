@@ -122,7 +122,7 @@ function fakeStorage() {
   };
 }
 
-const INDEX_KEY = 'dshremote_archives_v1';
+const INDEX_KEY = 'dshremote_archives_v2:local';
 
 /** 一条事件（带 seq、带正文）。 */
 function event(seq, text = '第 ' + seq + ' 条消息') {
@@ -169,9 +169,9 @@ test('a snapshot writes one JSON line per event and records it in the index', as
   assert.equal(entry.firstSeq, 1);
   assert.equal(entry.truncated, false);
   assert.equal(entry.hostId, 'host-1');
-  assert.equal(entry.file, 'archives/' + SESSION + '.jsonl');
+  assert.equal(entry.file, 'archives/local/' + SESSION + '.jsonl');
 
-  const text = fs.files.get('file:///document/archives/' + SESSION + '.jsonl');
+  const text = fs.files.get('file:///document/archives/local/' + SESSION + '.jsonl');
   assert.ok(typeof text === 'string');
   const lines = text.trimEnd().split('\n');
   assert.equal(lines.length, 3);
@@ -325,7 +325,7 @@ test('deleting an archive removes the file, the index entry and any leftovers', 
   const { archives, format, fs, storage } = setup();
   await archives.writeArchiveSnapshot({ sessionId: SESSION, title: 't', items: format.toArchiveLines([event(1)]) });
   // 模拟一次被中断的快照留下的临时文件。
-  fs.files.set('file:///document/archives/.' + SESSION + '.jsonl.part', '{"half":');
+  fs.files.set('file:///document/archives/local/.' + SESSION + '.jsonl.part', '{"half":');
 
   assert.equal(await archives.deleteArchive(SESSION), true);
   assert.equal(fs.files.size, 0);
@@ -351,7 +351,7 @@ test('a failed snapshot leaves the previous archive and index untouched', async 
   await archives.writeArchiveSnapshot({ sessionId: SESSION, title: '旧', items: format.toArchiveLines([event(1), event(2)]) });
 
   // .part 的 move 失败 = 快照没完成。
-  fs.failNext('file:///document/archives/.' + SESSION + '.jsonl.part', 'move');
+  fs.failNext('file:///document/archives/local/.' + SESSION + '.jsonl.part', 'move');
   await assert.rejects(
     archives.writeArchiveSnapshot({ sessionId: SESSION, title: '新', items: format.toArchiveLines([event(1), event(2), event(3)]) }),
     /移动失败/,
@@ -363,7 +363,7 @@ test('a failed snapshot leaves the previous archive and index untouched', async 
   const loaded = await archives.readArchive(SESSION);
   assert.equal(loaded.events.length, 2);
   // 半截的临时文件被清掉了。
-  assert.equal(fs.files.has('file:///document/archives/.' + SESSION + '.jsonl.part'), false);
+  assert.equal(fs.files.has('file:///document/archives/local/.' + SESSION + '.jsonl.part'), false);
 });
 
 test('a failed index write surfaces as an error (the caller must know)', async () => {
@@ -482,7 +482,7 @@ test('a replayed archive shows the picture: bytes live in the file, transcript r
   const entry = await archives.writeArchiveSnapshot({ sessionId: SESSION, title: '看图', items });
 
   // 图片字节真的写进了文件；文件的正文没有被下载（只有一行占位）。
-  const text = fs.files.get('file:///document/archives/' + SESSION + '.jsonl');
+  const text = fs.files.get('file:///document/archives/local/' + SESSION + '.jsonl');
   assert.ok(text.includes(base64));
   const content = JSON.parse(text.trimEnd()).data.content;
   assert.equal(content[1].data, base64, '图片块的 data 就是裸 base64');
@@ -544,7 +544,7 @@ test('a follow archive includes the assistant text already emitted before the fi
     text: '已经输出的半句话',
     active: true,
   });
-  const livePath = 'file:///document/archives/' + SESSION + '.jsonl.live.json';
+  const livePath = 'file:///document/archives/local/' + SESSION + '.jsonl.live.json';
   assert.ok(fs.files.has(livePath));
 
   const loaded = await archives.readArchive(SESSION);
@@ -608,7 +608,7 @@ test('a snapshot-only archive does not write a live sidecar', async () => {
     text: '不该出现',
     active: true,
   });
-  assert.equal(fs.files.has('file:///document/archives/' + SESSION + '.jsonl.live.json'), false);
+  assert.equal(fs.files.has('file:///document/archives/local/' + SESSION + '.jsonl.live.json'), false);
   assert.equal((await archives.readArchive(SESSION)).events.length, 1);
 });
 
@@ -630,7 +630,7 @@ test('exportArchives copies every archive into the picked folder', async () => {
   const s2 = fs.files.get('content://tree/backup/s2.jsonl');
   assert.ok(typeof s2 === 'string' && s2.trimEnd().split('\n').length === 2);
   // 原档案还在（导出是复制，不是移动）。
-  assert.ok(fs.files.has('file:///document/archives/s1.jsonl'));
+  assert.ok(fs.files.has('file:///document/archives/local/s1.jsonl'));
 });
 
 test('deleteAllArchives clears every file and the whole index', async () => {

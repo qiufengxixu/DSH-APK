@@ -21,6 +21,7 @@ import { Directory, EncodingType, File, Paths } from 'expo-file-system';
 import {
   ARCHIVE_DIR,
   ARCHIVE_INDEX_KEY,
+  ARCHIVE_INDEX_PREFIX,
   archiveFileName,
   latestEventTime,
   newArchiveEvents,
@@ -42,6 +43,7 @@ import {
   type ArchiveLiveState,
 } from './archive-live';
 import { archiveTotalLimit } from './archive-limit';
+import { getActiveHostKey, hostScopedKey, sanitizeHostScope } from './host-scope';
 import type { SessionEvent } from './types';
 
 /** 设置页里显示的保存位置（App 私有目录，卸载即删）。 */
@@ -63,37 +65,56 @@ function serialize<T>(task: () => Promise<T>): Promise<T> {
 
 /* ------------------------------------------------------------------ 索引 */
 
-let indexCache: ArchiveIndex | null = null;
+/**
+ * 每台电脑一份索引：`dshremote_archives_v2:<hostKey>`。
+ *
+ * 以前所有电脑共用 `dshremote_archives_v1`，同一个 sessionId 或同一份设置会
+ * 在电脑之间串（用户 2026-12-22 要求分开存）。内存里也按 scope 分桶，
+ * 切换电脑时不会拿错缓存。
+ */
+const indexCaches = new Map<string, ArchiveIndex>();
 
-/** 当前索引（首次读 AsyncStorage，之后走内存）。返回值当作只读。 */
-export async function loadArchives(): Promise<ArchiveIndex> {
-  if (indexCache !== null) return indexCache;
+function scopeOf(hostKey?: string): string {
+  return sanitizeHostScope(hostKey ?? getActiveHostKey());
+}
+
+function indexKeyOf(scope: string): string {
+  return hostScopedKey(ARCHIVE_INDEX_PREFIX, scope);
+}
+
+/** 当前这台电脑的索引（首次读 AsyncStorage，之后走内存）。返回值当作只读。 */
+export async function loadArchives(hostKey?: string): Promise<ArchiveIndex> {
+  const scope = scopeOf(hostKey);
+  const cached = indexCaches.get(scope);
+  if (cached !== undefined) return cached;
   let raw: string | null = null;
   try {
-    raw = await AsyncStorage.getItem(ARCHIVE_INDEX_KEY);
+    raw = await AsyncStorage.getItem(indexKeyOf(scope));
   } catch {
     raw = null;
   }
-  indexCache = parseArchiveIndex(raw);
-  return indexCache;
+  const parsed = parseArchiveIndex(raw);
+  indexCaches.set(scope, parsed);
+  return parsed;
 }
 
 /** 写索引：先换内存，再落盘。落盘失败会抛错，让下载任务显式失败。 */
-async function persist(next: ArchiveIndex): Promise<ArchiveIndex> {
-  indexCache = next;
-  await AsyncStorage.setItem(ARCHIVE_INDEX_KEY, JSON.stringify(next));
+async function persist(scope: string, next: ArchiveIndex): Promise<ArchiveIndex> {
+  indexCaches.set(scope, next);
+  await AsyncStorage.setItem(indexKeyOf(scope), JSON.stringify(next));
   return next;
 }
 
 /** 测试与「断开配对」用：忘掉内存里的索引。 */
-export function resetArchiveCache(): void {
-  indexCache = null;
+export function resetArchiveCache(hostKey?: string): void {
+  if (hostKey === undefined) indexCaches.clear();
+  else indexCaches.delete(scopeOf(hostKey));
 }
 
 /* ------------------------------------------------------------- 目录与文件 */
 
-function archiveDirectory(): Directory {
-  const directory = new Directory(Paths.document, ARCHIVE_DIR);
+function archiveDirectory(scope: string): Directory {
+  const directory = new Directory(Paths.document, ARCHIVE_DIR, scope);
   try {
     // 已存在时 idempotent 不抛错；真正无法创建时留给后面的写操作报错。
     directory.create({ idempotent: true, intermediates: true });
@@ -103,11 +124,12 @@ function archiveDirectory(): Directory {
   return directory;
 }
 
+/** 只取文件名（索引里可能记着 `archives/<host>/<name>` 或旧版 `archives/<name>`）。 */
 function fileNameOf(entry: ArchiveEntry | undefined, sessionId: string): string {
   const recorded = entry?.file;
-  if (typeof recorded === 'string' && recorded.startsWith(ARCHIVE_DIR + '/')) {
-    const name = recorded.slice(ARCHIVE_DIR.length + 1);
-    if (name.length > 0 && !name.includes('/')) return name;
+  if (typeof recorded === 'string') {
+    const name = recorded.split('/').filter(Boolean).pop();
+    if (name !== undefined && name.length > 0 && name !== ARCHIVE_DIR) return name;
   }
   return archiveFileName(sessionId);
 }
@@ -167,23 +189,24 @@ export interface LoadedArchive {
  */
 export async function readArchive(
   sessionId: string,
-  options: { includeLive?: boolean } = {},
+  options: { includeLive?: boolean; hostKey?: string } = {},
 ): Promise<LoadedArchive | null> {
   if (!sessionId) return null;
-  const index = await loadArchives();
+  const scope = scopeOf(options.hostKey);
+  const index = await loadArchives(scope);
   const entry = index[sessionId];
   if (entry === undefined) return null;
-  const directory = archiveDirectory();
+  const directory = archiveDirectory(scope);
   const file = new File(directory, fileNameOf(entry, sessionId));
   let text: string;
   try {
     if (!file.exists) {
       void serialize(async () => {
-        const current = await loadArchives();
+        const current = await loadArchives(scope);
         if (current[sessionId] === undefined) return;
         const next = { ...current };
         delete next[sessionId];
-        await persist(next);
+        await persist(scope, next);
       });
       return null;
     }
@@ -197,7 +220,7 @@ export async function readArchive(
   // 在线快路径（seedArchiveEvents）不该把这段合成的文字铺进去，否则会和
   // 实时流重复；离线回放则要能读到它。
   if (options.includeLive !== false && entry.mode === 'follow') {
-    const live = await readArchiveLive(sessionId);
+    const live = await readArchiveLive(sessionId, scope);
     if (live !== null && !liveArchiveIsStale(live, events)) {
       const lastSeq = events.reduce((max, event) => (
         typeof event.seq === 'number' && Number.isFinite(event.seq) && event.seq > max ? event.seq : max
@@ -214,12 +237,13 @@ export async function readArchive(
 /**
  * 读 `.live.json`。文件不存在 / 坏 JSON / 字段不全都当没有，不能拖垮离线回放。
  */
-export async function readArchiveLive(sessionId: string): Promise<ArchiveLiveFile | null> {
+export async function readArchiveLive(sessionId: string, hostKey?: string): Promise<ArchiveLiveFile | null> {
   if (!sessionId) return null;
-  const index = await loadArchives();
+  const scope = scopeOf(hostKey);
+  const index = await loadArchives(scope);
   const entry = index[sessionId];
   try {
-    const directory = archiveDirectory();
+    const directory = archiveDirectory(scope);
     const file = new File(directory, liveFileNameOf(entry, sessionId));
     if (!file.exists) return null;
     return parseArchiveLive(await file.text());
@@ -234,13 +258,14 @@ export async function readArchiveLive(sessionId: string): Promise<ArchiveLiveFil
  * 只有持续档案会写；正文为空就删掉旁路。整份重写（不追加）——它始终只有
  * 当前这一份快照，覆盖写才不会像追加合成事件那样越积越多。
  */
-export async function writeArchiveLive(sessionId: string, state: ArchiveLiveState): Promise<void> {
+export async function writeArchiveLive(sessionId: string, state: ArchiveLiveState, hostKey?: string): Promise<void> {
   if (!sessionId) return;
+  const scope = scopeOf(hostKey);
   await serialize(async () => {
-    const index = await loadArchives();
+    const index = await loadArchives(scope);
     const entry = index[sessionId];
     if (entry === undefined || entry.mode !== 'follow' || entry.truncated) return;
-    const directory = archiveDirectory();
+    const directory = archiveDirectory(scope);
     const file = new File(directory, liveFileNameOf(entry, sessionId));
     const payload = toArchiveLiveFile(state, Date.now());
     if (payload === null) {
@@ -253,12 +278,13 @@ export async function writeArchiveLive(sessionId: string, state: ArchiveLiveStat
 }
 
 /** 最终事件落盘 / 用户停止持续下载后，删掉正在输出的旁路。 */
-export async function clearArchiveLive(sessionId: string): Promise<void> {
+export async function clearArchiveLive(sessionId: string, hostKey?: string): Promise<void> {
   if (!sessionId) return;
+  const scope = scopeOf(hostKey);
   await serialize(async () => {
-    const index = await loadArchives();
+    const index = await loadArchives(scope);
     const entry = index[sessionId];
-    const directory = archiveDirectory();
+    const directory = archiveDirectory(scope);
     const names = new Set<string>([archiveFileName(sessionId) + '.live.json']);
     if (entry !== undefined) names.add(liveFileNameOf(entry, sessionId));
     for (const name of names) deleteQuietly(new File(directory, name));
@@ -283,12 +309,13 @@ export interface SnapshotWriteInput {
  * 流程：写 `.part` → move 覆盖正式文件 → 写索引。中途抛错或用户取消时，
  * 正式文件和索引都还是原来那份（取消的删除由调用方负责，或者下次快照覆盖）。
  */
-export async function writeArchiveSnapshot(input: SnapshotWriteInput): Promise<ArchiveEntry> {
+export async function writeArchiveSnapshot(input: SnapshotWriteInput, hostKey?: string): Promise<ArchiveEntry> {
   const { sessionId } = input;
+  const scope = scopeOf(hostKey);
   return serialize(async () => {
-    const index = await loadArchives();
+    const index = await loadArchives(scope);
     const previous = index[sessionId];
-    const directory = archiveDirectory();
+    const directory = archiveDirectory(scope);
     const name = fileNameOf(previous, sessionId);
     const target = new File(directory, name);
     const partial = new File(directory, '.' + name + '.part');
@@ -329,7 +356,7 @@ export async function writeArchiveSnapshot(input: SnapshotWriteInput): Promise<A
       firstSeq: minOf(seqs),
       updatedAt: savedAt,
       truncated: input.truncated === true,
-      file: ARCHIVE_DIR + '/' + name,
+      file: ARCHIVE_DIR + '/' + scope + '/' + name,
       ...(eventTime > 0 ? { hostUpdatedAt: eventTime } : previous?.hostUpdatedAt ? { hostUpdatedAt: previous.hostUpdatedAt } : {}),
       ...(input.hostId !== undefined && input.hostId.length > 0
         ? { hostId: input.hostId }
@@ -338,7 +365,7 @@ export async function writeArchiveSnapshot(input: SnapshotWriteInput): Promise<A
           : {}),
     };
     const next = { ...index, [sessionId]: entry };
-    await persist(next);
+    await persist(scope, next);
     return entry;
   });
 }
@@ -366,10 +393,11 @@ export interface AppendResult {
  * 去重在这里做第二遍：调用方（store）先按内存里的 lastSeq 过滤一次，但两条
  * 追加可能同时排队，队列内的这次检查才是权威。
  */
-export async function appendArchiveEntries(input: AppendInput): Promise<AppendResult> {
+export async function appendArchiveEntries(input: AppendInput, hostKey?: string): Promise<AppendResult> {
   const { sessionId } = input;
+  const scope = scopeOf(hostKey);
   return serialize(async () => {
-    const index = await loadArchives();
+    const index = await loadArchives(scope);
     const current = index[sessionId];
     if (current === undefined) return { added: 0, bytes: 0, truncated: false, missing: true };
     const fresh: ArchiveLine[] = [];
@@ -388,23 +416,23 @@ export async function appendArchiveEntries(input: AppendInput): Promise<AppendRe
       totalBytes: totalArchiveBytes(index),
       items: fresh,
       // 只有总量上限由用户设置；单条对话不再单独设限（2026-12-05 用户要求放开）。
-      totalLimit: archiveTotalLimit(),
+      totalLimit: archiveTotalLimit(scope),
     });
     if (plan.items.length === 0) {
       // 一点也放不下了：记下「已截断」并停止持续（mode 保留，用户可删除或重新快照）。
       const entry: ArchiveEntry = { ...current, truncated: true, updatedAt: Date.now() };
       const next = { ...index, [sessionId]: entry };
-      await persist(next);
+      await persist(scope, next);
       return { entry, added: 0, bytes: 0, truncated: true, ...(plan.reason === undefined ? {} : { reason: plan.reason }) };
     }
 
-    const directory = archiveDirectory();
+    const directory = archiveDirectory(scope);
     const file = new File(directory, fileNameOf(current, sessionId));
     if (!file.exists) {
       // 文件被清掉了（用户清数据 / 备份恢复不完整）：索引跟着清，别留一个空壳。
       const next = { ...index };
       delete next[sessionId];
-      await persist(next);
+      await persist(scope, next);
       return { added: 0, bytes: 0, truncated: false, missing: true };
     }
 
@@ -424,7 +452,7 @@ export async function appendArchiveEntries(input: AppendInput): Promise<AppendRe
       ...(eventTime > (current.hostUpdatedAt ?? 0) ? { hostUpdatedAt: eventTime } : {}),
     };
     const next = { ...index, [sessionId]: entry };
-    await persist(next);
+    await persist(scope, next);
     return {
       entry,
       added: plan.items.length,
@@ -438,11 +466,12 @@ export async function appendArchiveEntries(input: AppendInput): Promise<AppendRe
 /* ---------------------------------------------------------------- 删除 */
 
 /** 删一份档案（文件 + 索引项 + 残留的 .part）。返回是否真的删到了索引项。 */
-export async function deleteArchive(sessionId: string): Promise<boolean> {
+export async function deleteArchive(sessionId: string, hostKey?: string): Promise<boolean> {
+  const scope = scopeOf(hostKey);
   return serialize(async () => {
-    const index = await loadArchives();
+    const index = await loadArchives(scope);
     const entry = index[sessionId];
-    const directory = archiveDirectory();
+    const directory = archiveDirectory(scope);
     const names = new Set<string>([archiveFileName(sessionId)]);
     if (entry !== undefined) names.add(fileNameOf(entry, sessionId));
     for (const name of names) {
@@ -453,18 +482,19 @@ export async function deleteArchive(sessionId: string): Promise<boolean> {
     if (entry === undefined) return false;
     const next = { ...index };
     delete next[sessionId];
-    await persist(next);
+    await persist(scope, next);
     return true;
   });
 }
 
 /** 批量删除（项目级「删除这个项目的离线档案」）。返回删掉的条数。 */
-export async function deleteArchives(sessionIds: readonly string[]): Promise<number> {
+export async function deleteArchives(sessionIds: readonly string[], hostKey?: string): Promise<number> {
   const unique = [...new Set(sessionIds.filter((id) => typeof id === 'string' && id.length > 0))];
   if (unique.length === 0) return 0;
+  const scope = scopeOf(hostKey);
   return serialize(async () => {
-    const index = await loadArchives();
-    const directory = archiveDirectory();
+    const index = await loadArchives(scope);
+    const directory = archiveDirectory(scope);
     const next = { ...index };
     let removed = 0;
     for (const sessionId of unique) {
@@ -479,16 +509,17 @@ export async function deleteArchives(sessionIds: readonly string[]): Promise<num
       delete next[sessionId];
       removed += 1;
     }
-    if (removed > 0) await persist(next);
+    if (removed > 0) await persist(scope, next);
     return removed;
   });
 }
 
 /** 清空全部离线档案（文件 + 索引项）。返回删掉的条数。 */
-export async function deleteAllArchives(): Promise<number> {
+export async function deleteAllArchives(hostKey?: string): Promise<number> {
+  const scope = scopeOf(hostKey);
   return serialize(async () => {
-    const index = await loadArchives();
-    const directory = archiveDirectory();
+    const index = await loadArchives(scope);
+    const directory = archiveDirectory(scope);
     let removed = 0;
     for (const [sessionId, entry] of Object.entries(index)) {
       const names = new Set<string>([archiveFileName(sessionId), fileNameOf(entry, sessionId)]);
@@ -499,7 +530,7 @@ export async function deleteAllArchives(): Promise<number> {
       }
       removed += 1;
     }
-    if (removed > 0) await persist({});
+    if (removed > 0) await persist(scope, {});
     return removed;
   });
 }
@@ -510,9 +541,13 @@ export async function deleteAllArchives(): Promise<number> {
  * 档案本身固定在 App 私有目录（追加写 + 断网读都要靠它），这里只做备份/搬运：
  * 一个会话一个 .jsonl，文件名和内部一样。失败的条目只计数，不影响其它。
  */
-export async function exportArchives(directory: Directory): Promise<{ files: number; bytes: number; failed: number }> {
-  const index = await loadArchives();
-  const source = archiveDirectory();
+export async function exportArchives(
+  directory: Directory,
+  hostKey?: string,
+): Promise<{ files: number; bytes: number; failed: number }> {
+  const scope = scopeOf(hostKey);
+  const index = await loadArchives(scope);
+  const source = archiveDirectory(scope);
   let files = 0;
   let bytes = 0;
   let failed = 0;
@@ -546,23 +581,25 @@ export async function exportArchives(directory: Directory): Promise<{ files: num
 export async function patchArchiveEntry(
   sessionId: string,
   patch: Partial<Pick<ArchiveEntry, 'mode' | 'truncated' | 'title' | 'projectId' | 'hostUpdatedAt' | 'followStopped'>>,
+  hostKey?: string,
 ): Promise<ArchiveEntry | null> {
+  const scope = scopeOf(hostKey);
   return serialize(async () => {
-    const index = await loadArchives();
+    const index = await loadArchives(scope);
     const current = index[sessionId];
     if (current === undefined) return null;
     const entry: ArchiveEntry = { ...current, ...patch, updatedAt: Date.now() };
     // 清标记时传 `followStopped: false`（JSON 里 false 会被 normalizeArchiveEntry 丢掉，
     // 所以不用特地删键；不传这个字段时 spread 会保留原值）。
     const next = { ...index, [sessionId]: entry };
-    await persist(next);
+    await persist(scope, next);
     return entry;
   });
 }
 
 /** 关掉某个会话的「持续」（档案保留）。 */
-export async function stopArchiveFollow(sessionId: string): Promise<ArchiveEntry | null> {
-  return patchArchiveEntry(sessionId, { mode: 'snapshot' });
+export async function stopArchiveFollow(sessionId: string, hostKey?: string): Promise<ArchiveEntry | null> {
+  return patchArchiveEntry(sessionId, { mode: 'snapshot' }, hostKey);
 }
 
 /**
@@ -572,12 +609,13 @@ export async function stopArchiveFollow(sessionId: string): Promise<ArchiveEntry
  * 文件里每一行都有事件的宿主时间，所以读一次尾部就能还原，不需要联网。
  * 只在启动时跑一次，且只处理缺字段的条目。
  */
-export async function backfillArchiveHostTimes(): Promise<ArchiveIndex> {
+export async function backfillArchiveHostTimes(hostKey?: string): Promise<ArchiveIndex> {
+  const scope = scopeOf(hostKey);
   return serialize(async () => {
-    const index = await loadArchives();
+    const index = await loadArchives(scope);
     const missing = Object.entries(index).filter(([, entry]) => !((entry.hostUpdatedAt ?? 0) > 0));
     if (missing.length === 0) return index;
-    const directory = archiveDirectory();
+    const directory = archiveDirectory(scope);
     const next = { ...index };
     let changed = false;
     for (const [sessionId, entry] of missing) {
@@ -597,18 +635,140 @@ export async function backfillArchiveHostTimes(): Promise<ArchiveIndex> {
         // 这一条读不出来就算了：下次启动再试。
       }
     }
-    if (changed) await persist(next);
+    if (changed) await persist(scope, next);
     return next;
   });
 }
 
 /** 有没有这个会话的档案（只查索引，不读文件）。 */
-export async function hasArchive(sessionId: string): Promise<boolean> {
-  const index = await loadArchives();
+export async function hasArchive(sessionId: string, hostKey?: string): Promise<boolean> {
+  const index = await loadArchives(hostKey);
   return index[sessionId] !== undefined;
 }
 
 /** 事件列表里 `seq > lastSeq` 的部分（store 在追加前预过滤，减少排队时的重复计算）。 */
 export function newerEvents(lastSeq: number, events: readonly unknown[]): SessionEvent[] {
   return newArchiveEvents(lastSeq, events);
+}
+
+/* ------------------------------------------------------------ 按电脑迁移 */
+
+/**
+ * 把旧版「所有电脑共用一份」的离线档案拆到各自的电脑目录里（一次性）。
+ *
+ * 规则：条目自己记了 `hostId` 就归那台电脑；没记的（更早的版本）归
+ * `legacyHostKey`（升级前唯一/最近连接的那台）。文件跟着条目搬进
+ * `archives/<hostKey>/`，索引写进 `dshremote_archives_v2:<hostKey>`。
+ * 任何一条失败都留在旧索引里，下次启动再试，绝不把索引指向没搬完的文件。
+ */
+export async function migrateLegacyArchives(legacyHostKey: string): Promise<boolean> {
+  let raw: string | null = null;
+  try {
+    raw = await AsyncStorage.getItem(ARCHIVE_INDEX_KEY);
+  } catch {
+    return false;
+  }
+  if (raw === null || raw.length === 0) return true;
+  const legacy = parseArchiveIndex(raw);
+  const entries = Object.entries(legacy);
+  const fallback = sanitizeHostScope(legacyHostKey);
+  if (entries.length === 0) {
+    try {
+      await AsyncStorage.removeItem(ARCHIVE_INDEX_KEY);
+    } catch {
+      // 下次再清。
+    }
+    return true;
+  }
+  const root = new Directory(Paths.document, ARCHIVE_DIR);
+  const leftovers: ArchiveIndex = {};
+  for (const [sessionId, entry] of entries) {
+    const owner = sanitizeHostScope(
+      typeof entry.hostId === 'string' && entry.hostId.length > 0 ? entry.hostId : fallback,
+    );
+    const name = fileNameOf(entry, sessionId);
+    try {
+      const targetDir = archiveDirectory(owner);
+      const source = new File(root, name);
+      const target = new File(targetDir, name);
+      if (!target.exists && source.exists) await source.move(target, { overwrite: true });
+      // 正在输出的旁路也跟着搬，否则持续下载的会话会丢掉当前这一段。
+      const sourceLive = new File(root, name + '.live.json');
+      const targetLive = new File(targetDir, name + '.live.json');
+      if (!targetLive.exists && sourceLive.exists) await sourceLive.move(targetLive, { overwrite: true });
+      if (!target.exists) {
+        // 文件早就没了：没有可迁移的内容，索引丢掉即可。
+        continue;
+      }
+      const index = await loadArchives(owner);
+      const existing = index[sessionId];
+      const next: ArchiveEntry = {
+        ...entry,
+        file: ARCHIVE_DIR + '/' + owner + '/' + name,
+        ...(entry.hostId === undefined ? { hostId: owner } : {}),
+      };
+      await persist(owner, { ...index, [sessionId]: existing === undefined ? next : { ...next, ...existing } });
+    } catch {
+      leftovers[sessionId] = entry;
+    }
+  }
+  try {
+    if (Object.keys(leftovers).length === 0) await AsyncStorage.removeItem(ARCHIVE_INDEX_KEY);
+    else await AsyncStorage.setItem(ARCHIVE_INDEX_KEY, JSON.stringify(leftovers));
+  } catch {
+    // 下次启动再试。
+  }
+  return Object.keys(leftovers).length === 0;
+}
+
+/**
+ * 旧版按地址记的电脑第一次连上、id 从 `url-xxxx` 升级成 hostId 时，
+ * 把它名下的档案（索引 + 文件 + 旁路）搬到新 key 下，避免「连上后档案没了」。
+ */
+export async function migrateArchiveHostScope(fromKey: string, toKey: string): Promise<void> {
+  const from = sanitizeHostScope(fromKey);
+  const to = sanitizeHostScope(toKey);
+  if (from === to) return;
+  const fromIndex = await loadArchives(from);
+  const entries = Object.entries(fromIndex);
+  if (entries.length > 0) {
+    const toIndex = await loadArchives(to);
+    const merged: ArchiveIndex = { ...toIndex };
+    const fromDir = archiveDirectory(from);
+    const toDir = archiveDirectory(to);
+    const remaining: ArchiveIndex = {};
+    for (const [sessionId, entry] of entries) {
+      if (merged[sessionId] !== undefined) continue; // 新 key 已有更新的，旧的不覆盖。
+      const name = fileNameOf(entry, sessionId);
+      try {
+        const source = new File(fromDir, name);
+        const target = new File(toDir, name);
+        if (!target.exists && source.exists) await source.move(target, { overwrite: true });
+        const sourceLive = new File(fromDir, name + '.live.json');
+        const targetLive = new File(toDir, name + '.live.json');
+        if (!targetLive.exists && sourceLive.exists) await sourceLive.move(targetLive, { overwrite: true });
+        if (!target.exists) continue;
+        merged[sessionId] = { ...entry, file: ARCHIVE_DIR + '/' + to + '/' + name };
+      } catch {
+        remaining[sessionId] = entry;
+      }
+    }
+    await persist(to, merged);
+    if (Object.keys(remaining).length > 0) await persist(from, remaining);
+    else {
+      indexCaches.delete(from);
+      try {
+        await AsyncStorage.removeItem(indexKeyOf(from));
+      } catch {
+        // 下次启动再清。
+      }
+    }
+    return;
+  }
+  indexCaches.delete(from);
+  try {
+    await AsyncStorage.removeItem(indexKeyOf(from));
+  } catch {
+    // 下次启动再清。
+  }
 }

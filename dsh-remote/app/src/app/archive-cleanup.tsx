@@ -48,6 +48,7 @@ export default function ArchiveCleanupScreen() {
   const sessions = useRemoteStore((state) => state.sessions);
   const workspaces = useRemoteStore((state) => state.workspaces);
   const actions = useRemoteStore((state) => state.actions);
+  const hostScope = useRemoteStore((state) => state.hostScope);
   const { color: mutedColor } = useResolveClassNames('text-muted');
   const [limit, setLimit] = useState(archiveTotalLimit());
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -58,8 +59,8 @@ export default function ArchiveCleanupScreen() {
   // 断网启动时索引可能还没读完；进页面补一次。
   useEffect(() => {
     void actions.refreshArchives();
-    void loadArchiveTotalLimit().then(setLimit);
-  }, [actions]);
+    void loadArchiveTotalLimit(hostScope).then(setLimit);
+  }, [actions, hostScope]);
 
   const groups = useMemo(() => archiveCleanupGroups({ archives, sessions, workspaces }), [archives, sessions, workspaces]);
   const totals = useMemo(() => cleanupTotals(groups, selected), [groups, selected]);

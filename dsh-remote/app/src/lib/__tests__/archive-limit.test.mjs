@@ -125,9 +125,9 @@ test('a custom value survives a save/load round trip', async () => {
   const { limit, store } = setup();
   const custom = Math.round(12.5 * 1024 * MB);
   assert.equal(await limit.saveArchiveTotalLimit(custom), custom);
-  assert.equal(store.get('dshremote_archive_limit_v1'), String(custom));
+  assert.equal(store.get('dshremote_archive_limit_v2:local'), String(custom));
   // 重新载入（新进程）读回来的还是它
-  const again = setup({ dshremote_archive_limit_v1: store.get('dshremote_archive_limit_v1') });
+  const again = setup({ 'dshremote_archive_limit_v2:local': store.get('dshremote_archive_limit_v2:local') });
   assert.equal(await again.limit.loadArchiveTotalLimit(), custom);
   assert.equal(again.limit.formatArchiveLimit(custom), '12.5 GB');
 });
@@ -137,8 +137,8 @@ test('a custom value survives a save/load round trip', async () => {
 test('unlimited is Infinity, survives storage, and reads back as 「无上限」', async () => {
   const { limit, store } = setup();
   assert.equal(await limit.saveArchiveTotalLimit(limit.ARCHIVE_LIMIT_UNLIMITED), limit.ARCHIVE_LIMIT_UNLIMITED);
-  assert.equal(store.get('dshremote_archive_limit_v1'), 'Infinity');
-  const again = setup({ dshremote_archive_limit_v1: 'Infinity' });
+  assert.equal(store.get('dshremote_archive_limit_v2:local'), 'Infinity');
+  const again = setup({ 'dshremote_archive_limit_v2:local': 'Infinity' });
   assert.equal(await again.limit.loadArchiveTotalLimit(), limit.ARCHIVE_LIMIT_UNLIMITED);
   assert.equal(again.limit.archiveTotalLimit(), Infinity);
   assert.equal(again.limit.formatArchiveLimit(Infinity), '无上限');

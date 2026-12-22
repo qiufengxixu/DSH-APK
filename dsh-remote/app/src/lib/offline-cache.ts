@@ -12,9 +12,13 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { getActiveHostKey, hostScopedKey, sanitizeHostScope } from './host-scope';
 import type { HostInfo, SessionRow, WorkspaceRow } from './types';
 
-const KEY = 'dshremote_offline_v1';
+/** 旧版所有电脑共用一份：只用于一次性迁移。 */
+const LEGACY_KEY = 'dshremote_offline_v1';
+/** 每台电脑一份离线快照（用户 2026-12-22：切电脑不能拿错列表）。 */
+const KEY_PREFIX = 'dshremote_offline_v2';
 
 /** Cap the stored list so a huge account cannot balloon AsyncStorage. */
 const MAX_ROWS = 80;
@@ -42,15 +46,16 @@ export async function saveOfflineSnapshot(
   },
   hostKey?: string,
 ): Promise<void> {
+  const scope = sanitizeHostScope(hostKey ?? getActiveHostKey());
   try {
     const payload: OfflineSnapshot = {
       savedAt: Date.now(),
-      ...(hostKey === undefined ? {} : { hostKey }),
+      hostKey: scope,
       ...(input.host === undefined ? {} : { host: input.host }),
       sessions: input.sessions.slice(0, MAX_ROWS),
       ...(input.workspaces === undefined ? {} : { workspaces: input.workspaces }),
     };
-    await AsyncStorage.setItem(KEY, JSON.stringify(payload));
+    await AsyncStorage.setItem(hostScopedKey(KEY_PREFIX, scope), JSON.stringify(payload));
   } catch {
     // A failed cache write must never disturb a working connection.
   }
@@ -58,12 +63,31 @@ export async function saveOfflineSnapshot(
 
 /** Reads the last snapshot; null when there is none or it is unusable. */
 export async function loadOfflineSnapshot(hostKey?: string): Promise<OfflineSnapshot | null> {
+  const scope = sanitizeHostScope(hostKey ?? getActiveHostKey());
   try {
-    const raw = await AsyncStorage.getItem(KEY);
+    let raw = await AsyncStorage.getItem(hostScopedKey(KEY_PREFIX, scope));
+    if (raw === null) {
+      // 旧版单份快照：只有它没标电脑、或者标的正是这台时才能拿来用。
+      const legacy = await AsyncStorage.getItem(LEGACY_KEY);
+      if (legacy !== null) {
+        let owner: string | undefined;
+        try {
+          const parsed = JSON.parse(legacy) as Partial<OfflineSnapshot> | null;
+          owner = typeof parsed?.hostKey === 'string' ? sanitizeHostScope(parsed.hostKey) : undefined;
+        } catch {
+          owner = undefined;
+        }
+        if (owner === undefined || owner === scope) {
+          raw = legacy;
+          await AsyncStorage.setItem(hostScopedKey(KEY_PREFIX, scope), legacy);
+          await AsyncStorage.removeItem(LEGACY_KEY);
+        }
+      }
+    }
     if (raw === null || raw.length === 0) return null;
     const parsed = JSON.parse(raw) as Partial<OfflineSnapshot> | null;
     if (parsed === null || typeof parsed !== 'object') return null;
-    if (hostKey !== undefined && typeof parsed.hostKey === 'string' && parsed.hostKey !== hostKey) {
+    if (typeof parsed.hostKey === 'string' && sanitizeHostScope(parsed.hostKey) !== scope) {
       return null;
     }
     const sessions = Array.isArray(parsed.sessions) ? parsed.sessions.filter((row) => row !== null && typeof row === 'object') : [];
@@ -82,20 +106,49 @@ export async function loadOfflineSnapshot(hostKey?: string): Promise<OfflineSnap
 
 /** Forgets the snapshot (disconnect / re-pair to a different host). */
 export async function clearOfflineSnapshot(hostKey?: string): Promise<void> {
+  const scope = hostKey === undefined ? undefined : sanitizeHostScope(hostKey);
   try {
-    if (hostKey !== undefined) {
-      const raw = await AsyncStorage.getItem(KEY);
+    if (scope !== undefined) {
+      const raw = await AsyncStorage.getItem(hostScopedKey(KEY_PREFIX, scope));
       if (raw !== null && raw.length > 0) {
         const parsed = JSON.parse(raw) as Partial<OfflineSnapshot> | null;
-        // 别的电脑的快照不能因为断开这一台就被删掉。
         if (parsed !== null && typeof parsed === 'object' &&
-            typeof parsed.hostKey === 'string' && parsed.hostKey !== hostKey) {
+            typeof parsed.hostKey === 'string' && sanitizeHostScope(parsed.hostKey) !== scope) {
           return;
         }
       }
+      await AsyncStorage.removeItem(hostScopedKey(KEY_PREFIX, scope));
+      // 旧版全局快照如果属于这台，也一起清掉。
+      const legacy = await AsyncStorage.getItem(LEGACY_KEY);
+      if (legacy !== null) {
+        try {
+          const parsed = JSON.parse(legacy) as Partial<OfflineSnapshot> | null;
+          const owner = typeof parsed?.hostKey === 'string' ? sanitizeHostScope(parsed.hostKey) : undefined;
+          if (owner === undefined || owner === scope) await AsyncStorage.removeItem(LEGACY_KEY);
+        } catch {
+          // 坏快照不影响断开。
+        }
+      }
+      return;
     }
-    await AsyncStorage.removeItem(KEY);
+    await AsyncStorage.removeItem(LEGACY_KEY);
   } catch {
     // Ignore.
+  }
+}
+
+/** 电脑 id 从 url 哈希升级成 hostId 时，把它的离线快照搬过去。 */
+export async function migrateOfflineSnapshotHostScope(fromKey: string, toKey: string): Promise<void> {
+  const from = sanitizeHostScope(fromKey);
+  const to = sanitizeHostScope(toKey);
+  if (from === to) return;
+  try {
+    const raw = await AsyncStorage.getItem(hostScopedKey(KEY_PREFIX, from));
+    if (raw === null) return;
+    const target = hostScopedKey(KEY_PREFIX, to);
+    if ((await AsyncStorage.getItem(target)) === null) await AsyncStorage.setItem(target, raw);
+    await AsyncStorage.removeItem(hostScopedKey(KEY_PREFIX, from));
+  } catch {
+    // 下次再搬。
   }
 }
