@@ -22,7 +22,12 @@ import { Platform } from 'react-native';
 import { resumePlan, sizeVerdict } from './download-resume';
 import { probeFileSize } from './file-size';
 import { getActiveHostKey, hostScopedKey, sanitizeHostScope } from './host-scope';
-import { DOWNLOAD_HISTORY_KEY_PREFIX, LEGACY_DOWNLOAD_HISTORY_KEY } from './download-scope';
+import {
+  DOWNLOAD_HISTORY_KEY_PREFIX,
+  DOWNLOAD_SETTINGS_KEY_PREFIX,
+  LEGACY_DOWNLOAD_HISTORY_KEY,
+  LEGACY_DOWNLOAD_SETTINGS_KEY,
+} from './download-scope';
 import {
   getKnownHostOrigins,
   getSecureChannel,
@@ -57,7 +62,10 @@ import { randomUuid } from './ids';
 export * from './download-files';
 export * from './download-history';
 
-const SETTINGS_KEY = 'dshremote_download_v1';
+/** 每台电脑一份下载位置（用户 2026-12-23：设置 / 下载信息按设备绑定）。 */
+function downloadSettingsKey(hostKey?: string): string {
+  return hostScopedKey(DOWNLOAD_SETTINGS_KEY_PREFIX, hostKey ?? getActiveHostKey());
+}
 /**
  * Files up to this size are copied into a picked folder as one base64 string.
  * Above it the encode would cost several times the file size in JS memory — the
@@ -113,9 +121,19 @@ export function describeDownloadError(error: unknown): string {
 /* ------------------------------------------------------------- settings */
 
 /** The saved download folder, or an empty object for the default target. */
-export async function getDownloadSettings(): Promise<DownloadSettings> {
+export async function getDownloadSettings(hostKey?: string): Promise<DownloadSettings> {
   try {
-    const raw = await AsyncStorage.getItem(SETTINGS_KEY);
+    const key = downloadSettingsKey(hostKey);
+    let raw = await AsyncStorage.getItem(key);
+    if (raw === null && hostKey === undefined) {
+      // 旧版全局下载位置归给升级后当前这台电脑（一次性）。
+      const legacy = await AsyncStorage.getItem(LEGACY_DOWNLOAD_SETTINGS_KEY);
+      if (legacy !== null) {
+        raw = legacy;
+        await AsyncStorage.setItem(key, legacy);
+        await AsyncStorage.removeItem(LEGACY_DOWNLOAD_SETTINGS_KEY);
+      }
+    }
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     const record: Record<string, unknown> =
@@ -138,7 +156,7 @@ export async function setDownloadDirectory(uri: string | null, name?: string): P
   }
   const directory: DownloadDirectory = { uri: value, name: name?.trim() || directoryNameFromUri(value) };
   try {
-    await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(directory));
+    await AsyncStorage.setItem(downloadSettingsKey(), JSON.stringify(directory));
   } catch {
     // Unpersisted settings still apply for this launch, like the pairing meta.
   }
@@ -148,7 +166,7 @@ export async function setDownloadDirectory(uri: string | null, name?: string): P
 /** Forget the picked folder: saves go back to the app directory + share sheet. */
 export async function clearDownloadDirectory(): Promise<void> {
   try {
-    await AsyncStorage.removeItem(SETTINGS_KEY);
+    await AsyncStorage.removeItem(downloadSettingsKey());
   } catch {
     // Nothing to clear.
   }

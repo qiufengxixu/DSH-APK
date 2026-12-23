@@ -38,10 +38,30 @@ export interface CleanupGroup {
   bytes: number;
 }
 
+/** 一台设备的清理分组（用户 2026-12-23：清理页也要按设备分开）。 */
+export interface CleanupDevice {
+  hostId: string;
+  name: string;
+  online?: boolean;
+  /** 这台已经不在配对列表里（移除配对后留在 App 里的档案）。 */
+  orphan?: boolean;
+  groups: CleanupGroup[];
+  /** 这台设备有多少条离线档案。 */
+  count: number;
+  bytes: number;
+}
+
 export interface CleanupInput {
   archives: ArchiveIndex | null | undefined;
   sessions: readonly SessionRow[];
   workspaces?: readonly WorkspaceRow[];
+}
+
+export interface CleanupDeviceInput extends CleanupInput {
+  hostId: string;
+  name: string;
+  online?: boolean;
+  orphan?: boolean;
 }
 
 export interface CleanupTotals {
@@ -134,12 +154,97 @@ export function cleanupTotals(
   return { count, bytes, total, remaining: total - bytes };
 }
 
+/** 勾选状态在「多设备」下必须带设备前缀，两个设备可能有同一个 sessionId。 */
+export function cleanupSelectionKey(hostId: string, sessionId: string): string {
+  return hostId + '\u0000' + sessionId;
+}
+
+/** 把每台设备各自分组；没有档案的设备不列出来。 */
+export function archiveCleanupDevices(inputs: readonly CleanupDeviceInput[]): CleanupDevice[] {
+  const devices: CleanupDevice[] = [];
+  for (const input of inputs) {
+    const groups = archiveCleanupGroups(input);
+    if (groups.length === 0) continue;
+    let count = 0;
+    let bytes = 0;
+    for (const group of groups) {
+      count += group.rows.length;
+      bytes += group.bytes;
+    }
+    devices.push({
+      hostId: input.hostId,
+      name: input.name,
+      ...(input.online === undefined ? {} : { online: input.online }),
+      ...(input.orphan === true ? { orphan: true } : {}),
+      groups,
+      count,
+      bytes,
+    });
+  }
+  return devices;
+}
+
+/** 多设备版的合计：key 是 cleanupSelectionKey(hostId, sessionId)。 */
+export function cleanupDeviceTotals(
+  devices: readonly CleanupDevice[],
+  selected: ReadonlySet<string>,
+): CleanupTotals {
+  let total = 0;
+  let bytes = 0;
+  let count = 0;
+  for (const device of devices) {
+    for (const group of device.groups) {
+      for (const row of group.rows) {
+        total += row.bytes;
+        if (!selected.has(cleanupSelectionKey(device.hostId, row.sessionId))) continue;
+        bytes += row.bytes;
+        count += 1;
+      }
+    }
+  }
+  return { count, bytes, total, remaining: total - bytes };
+}
+
+/** 一台设备是否全选（设备标题行的勾选框）。 */
+export function deviceFullySelected(device: CleanupDevice, selected: ReadonlySet<string>): boolean {
+  let rows = 0;
+  for (const group of device.groups) {
+    for (const row of group.rows) {
+      rows += 1;
+      if (!selected.has(cleanupSelectionKey(device.hostId, row.sessionId))) return false;
+    }
+  }
+  return rows > 0;
+}
+
+/** 一台设备是否只选了一部分（半选横杠）。 */
+export function devicePartiallySelected(device: CleanupDevice, selected: ReadonlySet<string>): boolean {
+  let picked = 0;
+  for (const group of device.groups) {
+    for (const row of group.rows) {
+      if (selected.has(cleanupSelectionKey(device.hostId, row.sessionId))) picked += 1;
+    }
+  }
+  return picked > 0 && !deviceFullySelected(device, selected);
+}
+
 /** 一组里全部勾上了吗（用来画文件夹那一行的勾选状态）。 */
-export function groupFullySelected(group: CleanupGroup, selected: ReadonlySet<string>): boolean {
-  return group.rows.length > 0 && group.rows.every((row) => selected.has(row.sessionId));
+export function groupFullySelected(
+  group: CleanupGroup,
+  selected: ReadonlySet<string>,
+  hostId?: string,
+): boolean {
+  return group.rows.length > 0 && group.rows.every((row) =>
+    selected.has(hostId === undefined ? row.sessionId : cleanupSelectionKey(hostId, row.sessionId)));
 }
 
 /** 勾了这一组里的任意一条吗（文件夹那一行显示「半选」）。 */
-export function groupPartiallySelected(group: CleanupGroup, selected: ReadonlySet<string>): boolean {
-  return group.rows.some((row) => selected.has(row.sessionId)) && !groupFullySelected(group, selected);
+export function groupPartiallySelected(
+  group: CleanupGroup,
+  selected: ReadonlySet<string>,
+  hostId?: string,
+): boolean {
+  const picked = group.rows.some((row) =>
+    selected.has(hostId === undefined ? row.sessionId : cleanupSelectionKey(hostId, row.sessionId)));
+  return picked && !groupFullySelected(group, selected, hostId);
 }

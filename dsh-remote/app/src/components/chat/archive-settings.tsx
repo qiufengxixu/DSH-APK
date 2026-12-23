@@ -44,6 +44,7 @@ import { useRemoteStore } from '../../lib/store';
 
 export function ArchiveStorageSection() {
   const archives = useRemoteStore((state) => state.archives);
+  const archiveUsage = useRemoteStore((state) => state.archiveUsage);
   const actions = useRemoteStore((state) => state.actions);
   const sessions = useRemoteStore((state) => state.sessions);
   const sessionsLoading = useRemoteStore((state) => state.sessionsLoading);
@@ -71,11 +72,15 @@ export function ArchiveStorageSection() {
 
   const entries = Object.values(archives);
   const bytes = totalArchiveBytes(archives);
-  const total = formatArchiveBytes(bytes);
+  // 离线档案按设备各自存，这里显示所有设备的合计（用户 2026-12-23：
+  // 「记录下载了几个设备的几个对话总共多少 mb」）。
+  const totalAll = formatArchiveBytes(archiveUsage.bytes).replace(' ', '');
   const usage =
-    entries.length === 0
+    archiveUsage.sessions === 0
       ? '还没有下载'
-      : entries.length + ' 个对话 · ' + (total.length > 0 ? total : '0 KB');
+      // 一行放得下：设备 / 对话 / 占用之间不再写「台设备」「个对话」。
+      : archiveUsage.devices + '台·' + archiveUsage.sessions + '对话·' +
+        (totalAll.length > 0 ? totalAll : '0KB');
   const stale = entries.filter((entry) => entry.truncated).length;
   // 占用超过上限（改小上限、或者日积月累）：给一行「超出多少 + 清理」。
   const overBy = !isUnlimited && bytes > limit ? bytes - limit : 0;
@@ -232,8 +237,8 @@ export function ArchiveStorageSection() {
   const clearAll = () => {
     if (entries.length === 0) return;
     Alert.alert(
-      '清空全部离线档案？',
-      '会删掉手机里 ' + entries.length + ' 个已下载的对话（电脑上的记录不受影响）。',
+      '清空当前设备的离线档案？',
+      '会删掉当前设备 ' + entries.length + ' 个已下载的对话；其它设备的档案保留。',
       [
         { text: '取消', style: 'cancel' },
         {
@@ -258,7 +263,13 @@ export function ArchiveStorageSection() {
           中间空出来的位置全给文字，所以「16 个对话 · 185.4 MB」不再被省略号吃掉。 */}
       <View className="flex-row items-center gap-2 py-1.5">
         <Text className="text-sm text-muted">离线档案</Text>
-        <Text className="flex-1 text-sm text-foreground" numberOfLines={1}>
+        <Text
+          className="flex-1 text-sm text-foreground"
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.85}
+          style={{ fontVariant: ['tabular-nums'] }}
+        >
           {usage}
         </Text>
         <Menu>
@@ -300,7 +311,7 @@ export function ArchiveStorageSection() {
               自动删除无效会话
             </MenuCheckRow>
             {/* 任何时候都能进清理页自己挑（不只有超上限时才给入口）。 */}
-            <MenuItem disabled={entries.length === 0} onSelect={openCleanup}>
+            <MenuItem onSelect={openCleanup}>
               清理离线档案…
             </MenuItem>
           </MenuContent>
@@ -326,7 +337,7 @@ export function ArchiveStorageSection() {
           App 私有目录
         </Text>
         <View className="flex-row items-center gap-1.5">
-          <Text className="text-sm text-muted">上限</Text>
+          <Text className="text-sm text-muted">本机上限</Text>
           <Menu>
             <MenuTrigger accessibilityLabel={'上限，当前 ' + formatArchiveLimit(limit)}>
               <View className="flex-row items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 active:opacity-70">
@@ -400,7 +411,7 @@ export function ArchiveStorageSection() {
           </View>
           <View className="flex-1">
             <AppButton size="sm" variant="ghost" disabled={busy || entries.length === 0} onPress={clearAll}>
-              清空全部
+              清空本机
             </AppButton>
           </View>
         </View>

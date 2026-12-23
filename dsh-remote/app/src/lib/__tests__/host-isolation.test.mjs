@@ -360,3 +360,171 @@ test('switching back to an offline computer still shows its cached list and arch
   assert.equal(state.sessions[0]?.sessionId, 's1', '切回离线的 A 仍能看到上次的对话列表');
   assert.equal(state.archives.s1?.title, 'A 的已下载对话', '离线档案也还在内存里，不用等磁盘');
 });
+
+/* ------------------------------------- 2026-12-23：选中即固定、不横跳、数据不丢 */
+
+test('a manually chosen computer stays pinned and is not replaced by the default one on retry', async () => {
+  const h = storeHarness(twoHosts({ dshremote_default_host_v1: 'h1' }));
+  assert.equal(await h.actions.restore(), true, '第一次按默认打开 h1');
+  assert.equal(h.store.getState().hostScope, 'h1');
+  await h.actions.switchHost('h2');
+  assert.equal(h.store.getState().hostScope, 'h2');
+  assert.equal(h.store.getState().host?.hostId, 'h2');
+  assert.equal(h.storage.get('dshremote_active_host_v1'), 'h2', '手选后固定 h2');
+
+  // 断线后自动重试 / 下次启动：仍然打开 h2，不跳回默认 h1。
+  assert.equal(await h.actions.restore(), true);
+  assert.equal(h.store.getState().hostScope, 'h2');
+  assert.equal(h.store.getState().host?.hostId, 'h2');
+});
+
+test('a pinned computer that is offline is retried on itself, never flipped to the default', async () => {
+  const seed = twoHosts({
+    dshremote_default_host_v1: 'h1',
+    dshremote_active_host_v1: 'h2',
+    'dshremote_offline_v2:h2': JSON.stringify({
+      savedAt: 5,
+      hostKey: 'h2',
+      sessions: [{ sessionId: 'b1', title: 'B 的离线列表', cwd: 'D:/b', active: true }],
+    }),
+  });
+  const h = storeHarness({ ...seed, offline: ['http://b:8790'] });
+  assert.equal(await h.actions.restore(), false, 'h2 不在线');
+  let state = h.store.getState();
+  assert.equal(state.hostScope, 'h2');
+  assert.equal(state.sessions[0]?.sessionId, 'b1', '显示的是 h2 自己的离线快照');
+  assert.equal(state.host?.hostId, undefined, '没有换成在线的 h1');
+
+  // 网络抖动后重试：还停在 h2，不会在 h1 / h2 之间横跳。
+  assert.equal(await h.actions.restore(), false);
+  state = h.store.getState();
+  assert.equal(state.hostScope, 'h2');
+  assert.equal(state.sessions[0]?.sessionId, 'b1');
+  assert.equal(h.storage.get('dshremote_active_host_v1'), 'h2');
+});
+
+test('resume never reuses the previous computer after a failed switch', async () => {
+  const h = storeHarness({
+    ...twoHosts({
+      dshremote_default_host_v1: 'h1',
+      'dshremote_offline_v2:h2': JSON.stringify({
+        savedAt: 9,
+        hostKey: 'h2',
+        sessions: [{ sessionId: 'b-only', title: '只有 B 有', cwd: 'D:/b', active: true }],
+      }),
+    }),
+    sessionsByUrl: {
+      'http://a:8790': [{ sessionId: 'from-a', title: '只有 A 有', cwd: 'D:/a', active: true }],
+    },
+  });
+  assert.equal(await h.actions.restore(), true);
+  await h.actions.switchHost('h2');
+  assert.equal(h.store.getState().host?.hostId, 'h2');
+
+  // B 断线，重试失败后不能拿旧 client 当当前电脑，也不能把 A 的数据带过来。
+  h.offline.add('http://b:8790');
+  await h.actions.restore();
+  assert.equal(h.store.getState().hostScope, 'h2');
+  await h.actions.resume();
+  const state = h.store.getState();
+  assert.equal(state.hostScope, 'h2');
+  assert.equal(state.sessions.some((row) => row.sessionId === 'from-a'), false);
+  assert.equal(h.storage.get('dshremote_active_host_v1'), 'h2');
+});
+
+test('removing a pairing keeps its offline snapshot and archives inside the app', async () => {
+  const archiveLine = JSON.stringify(event(1)) + '\n';
+  const seed = twoHosts({
+    dshremote_default_host_v1: 'h1',
+    'dshremote_offline_v2:h1': JSON.stringify({
+      savedAt: 1,
+      hostKey: 'h1',
+      sessions: [{ sessionId: 's1', title: 'A 的对话', cwd: 'D:/a', active: true }],
+    }),
+    'dshremote_archives_v2:h1': JSON.stringify({
+      s1: {
+        title: 'A 的对话', projectId: null, mode: 'snapshot', savedAt: 1, lastSeq: 1,
+        bytes: archiveLine.length, events: 1, firstSeq: 1, updatedAt: 1, truncated: false,
+        file: 'archives/h1/s1.jsonl',
+      },
+    }),
+  });
+  const h = storeHarness(seed);
+  h.fs.files.set('file:///document/archives/h1/s1.jsonl', archiveLine);
+  assert.equal(await h.actions.restore(), true);
+  await h.actions.removeHost('h1');
+  assert.ok(h.storage.get('dshremote_offline_v2:h1'), '离线快照留在 App 里');
+  assert.ok(h.storage.get('dshremote_archives_v2:h1'), '离线档案索引留在 App 里');
+  assert.ok(h.fs.files.has('file:///document/archives/h1/s1.jsonl'), '离线档案文件还在');
+});
+
+test('archive usage counts devices, conversations and bytes across computers', async () => {
+  const storage = fakeStorage();
+  const fs = fakeFileSystem();
+  const load = sourceLoader({
+    '@react-native-async-storage/async-storage': storage.module,
+    'expo-file-system': fs.module,
+  });
+  const archives = load('archives');
+  const format = load('archive-format');
+  const make = (title, count) => ({
+    sessionId: 's-' + title,
+    title,
+    items: format.toArchiveLines(Array.from({ length: count }, (_, index) => event(index + 1))),
+  });
+  await archives.writeArchiveSnapshot(make('a1', 1), 'h1');
+  await archives.writeArchiveSnapshot(make('a2', 2), 'h1');
+  await archives.writeArchiveSnapshot(make('b1', 1), 'h2');
+
+  const usage = await archives.loadArchiveUsage(['h1', 'h2', 'h3']);
+  assert.equal(usage.devices, 2, '只有 h1 / h2 有档案');
+  assert.equal(usage.sessions, 3);
+  assert.ok(usage.bytes > 0);
+  assert.equal(usage.byHost.h1.sessions, 2);
+  assert.equal(usage.byHost.h2.sessions, 1);
+  assert.deepEqual((await archives.listArchiveScopes()).sort(), ['h1', 'h2']);
+});
+
+test('the download folder setting is separate per computer', async () => {
+  const storage = fakeStorage();
+  const fs = fakeFileSystem();
+  const load = sourceLoader({
+    '@react-native-async-storage/async-storage': storage.module,
+    'expo-file-system': fs.module,
+    'expo-sharing': { isAvailableAsync: async () => false, shareAsync: async () => undefined },
+    'react-native': { Platform: { OS: 'android' } },
+  });
+  const downloads = load('downloads');
+  const scope = load('host-scope');
+
+  scope.setActiveHostKey('h1');
+  await downloads.setDownloadDirectory('content://tree/a', 'A 目录');
+  assert.equal((await downloads.getDownloadSettings()).directory?.name, 'A 目录');
+
+  scope.setActiveHostKey('h2');
+  assert.equal((await downloads.getDownloadSettings()).directory, undefined, 'h2 不能继承 h1 的下载位置');
+  await downloads.setDownloadDirectory('content://tree/b', 'B 目录');
+  assert.equal((await downloads.getDownloadSettings()).directory?.name, 'B 目录');
+
+  scope.setActiveHostKey('h1');
+  assert.equal((await downloads.getDownloadSettings()).directory?.name, 'A 目录', '切回 h1 还是自己的');
+});
+
+test('the archive storage limit is set and applied separately per computer', async () => {
+  const h = storeHarness(twoHosts({ dshremote_default_host_v1: 'h1' }));
+  assert.equal(await h.actions.restore(), true);
+  assert.equal(h.store.getState().hostScope, 'h1');
+  await h.actions.setArchiveLimit(500 * MB);
+  assert.equal(h.storage.get('dshremote_archive_limit_v2:h1'), String(500 * MB));
+
+  await h.actions.switchHost('h2');
+  assert.equal(h.store.getState().hostScope, 'h2');
+  const limits = h.load('archive-limit');
+  assert.equal(await limits.loadArchiveTotalLimit('h2'), 200 * MB, 'h2 不继承 h1 的 500 MB');
+  await h.actions.setArchiveLimit(1024 * MB);
+  assert.equal(h.storage.get('dshremote_archive_limit_v2:h2'), String(1024 * MB));
+
+  await h.actions.switchHost('h1');
+  assert.equal(h.store.getState().hostScope, 'h1');
+  assert.equal(await limits.loadArchiveTotalLimit('h1'), 500 * MB, '切回 h1 仍是自己的 500 MB');
+});

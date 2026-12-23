@@ -8,8 +8,18 @@ import { test } from 'node:test';
 
 import { sourceLoader } from './load-source.mjs';
 
-const { archiveCleanupGroups, cleanupTotals, groupFullySelected, groupPartiallySelected, CLEANUP_MISSING_GROUP } =
-  sourceLoader()('archive-cleanup');
+const {
+  archiveCleanupGroups,
+  archiveCleanupDevices,
+  cleanupTotals,
+  cleanupDeviceTotals,
+  cleanupSelectionKey,
+  deviceFullySelected,
+  devicePartiallySelected,
+  groupFullySelected,
+  groupPartiallySelected,
+  CLEANUP_MISSING_GROUP,
+} = sourceLoader()('archive-cleanup');
 
 const MB = 1024 * 1024;
 
@@ -94,4 +104,69 @@ test('junk archive entries are ignored instead of drawing empty rows', () => {
   assert.deepEqual(groups[0].rows.map((row) => row.sessionId), ['s1']);
   assert.equal(groups[0].rows[0].title, '大对话', '档案没标题时退回会话列表里的标题');
   assert.equal(groups[0].rows[0].bytes, 0);
+});
+
+test('cleanup lists every device separately, even when two devices share a session id', () => {
+  const devices = archiveCleanupDevices([
+    {
+      hostId: 'h1',
+      name: '电脑 A',
+      online: true,
+      archives: { s1: entry('A 的对话', 100) },
+      sessions: SESSIONS,
+      workspaces: WORKSPACES,
+    },
+    {
+      hostId: 'h2',
+      name: '电脑 B',
+      orphan: true,
+      archives: { s1: entry('B 的对话', 50) },
+      sessions: [{ sessionId: 's1', title: 'B 的对话', workspaceId: 'w2' }],
+      workspaces: WORKSPACES,
+    },
+    {
+      hostId: 'h3',
+      name: '没有档案的设备',
+      archives: {},
+      sessions: [],
+    },
+  ]);
+  assert.deepEqual(devices.map((device) => device.hostId), ['h1', 'h2'], '没有档案的设备不列出来');
+  assert.equal(devices[1].orphan, true);
+  assert.equal(devices[0].count, 1);
+  assert.equal(devices[1].count, 1);
+  assert.equal(devices[0].bytes, 100 * MB);
+  assert.equal(devices[1].bytes, 50 * MB);
+
+  const keyA = cleanupSelectionKey('h1', 's1');
+  const keyB = cleanupSelectionKey('h2', 's1');
+  assert.notEqual(keyA, keyB, '同一个 sessionId 在两台设备上必须是两个勾选项');
+
+  const totals = cleanupDeviceTotals(devices, new Set([keyA]));
+  assert.equal(totals.count, 1);
+  assert.equal(totals.bytes, 100 * MB);
+  assert.equal(totals.total, 150 * MB);
+  assert.equal(totals.remaining, 50 * MB);
+  assert.equal(deviceFullySelected(devices[0], new Set([keyA])), true);
+  assert.equal(deviceFullySelected(devices[1], new Set([keyA])), false);
+  assert.equal(devicePartiallySelected(devices[1], new Set([keyA])), false);
+});
+
+test('folder selection and totals use the device prefix when one is given', () => {
+  const devices = archiveCleanupDevices([
+    {
+      hostId: 'h1',
+      name: '电脑 A',
+      archives: ARCHIVES,
+      sessions: SESSIONS,
+      workspaces: WORKSPACES,
+    },
+  ]);
+  const folder = devices[0].groups[0];
+  assert.equal(groupFullySelected(folder, new Set(['s1', 's2'])), true, '不带设备前缀仍按旧规则');
+  assert.equal(groupFullySelected(folder, new Set(['s1', 's2']), 'h1'), false);
+  const prefixed = new Set([cleanupSelectionKey('h1', 's1'), cleanupSelectionKey('h1', 's2')]);
+  assert.equal(groupFullySelected(folder, prefixed, 'h1'), true);
+  assert.equal(groupPartiallySelected(folder, prefixed, 'h1'), false);
+  assert.equal(groupPartiallySelected(folder, new Set([cleanupSelectionKey('h1', 's1')]), 'h1'), true);
 });

@@ -8,6 +8,8 @@
  * 也只存在电脑上（插件 devices.json），两边互不影响。
  *
  * 存储：AsyncStorage 键 `dshremote_hosts_v1`（JSON 数组）、`dshremote_default_host_v1`。
+ * 另外记一份「上次选中的电脑」`dshremote_active_host_v1`：手动切过、或者自动选中过
+ * 哪一台，下次恢复就固定连那一台，不再被默认电脑抢走（2026-12-23 用户要求）。
  * 读回来的东西一律当不可信数据：坏记录丢掉，不影响其它电脑。
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -45,6 +47,7 @@ export interface HostSummary {
 
 const HOSTS_KEY = 'dshremote_hosts_v1';
 const DEFAULT_KEY = 'dshremote_default_host_v1';
+const ACTIVE_KEY = 'dshremote_active_host_v1';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -208,6 +211,26 @@ export async function saveDefaultHostId(id: string | null): Promise<void> {
     else await AsyncStorage.setItem(DEFAULT_KEY, id);
   } catch {
     // 非致命。
+  }
+}
+
+/** 上次选中的电脑 id（手动切换、自动选中、配对成功都会写）。 */
+export async function loadActiveHostId(): Promise<string | null> {
+  try {
+    const value = await AsyncStorage.getItem(ACTIVE_KEY);
+    return typeof value === 'string' && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 固定下次要打开的电脑；传 null 清除（移除最后一台时）。 */
+export async function saveActiveHostId(id: string | null): Promise<void> {
+  try {
+    if (id === null || id.length === 0) await AsyncStorage.removeItem(ACTIVE_KEY);
+    else await AsyncStorage.setItem(ACTIVE_KEY, id);
+  } catch {
+    // 非致命：这次运行仍按内存里的 activeHostId 走。
   }
 }
 

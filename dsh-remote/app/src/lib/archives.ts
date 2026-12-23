@@ -98,6 +98,56 @@ export async function loadArchives(hostKey?: string): Promise<ArchiveIndex> {
   return parsed;
 }
 
+/** 所有有离线档案的设备加起来的占用（设置页 / 清理页显示用）。 */
+export interface ArchiveUsage {
+  /** 至少有一条档案的设备数。 */
+  devices: number;
+  sessions: number;
+  bytes: number;
+  byHost: Record<string, { sessions: number; bytes: number }>;
+}
+
+/** 汇总每台设备各自的离线档案占用；没有档案的设备不计入 devices。 */
+export async function loadArchiveUsage(hostKeys: readonly string[]): Promise<ArchiveUsage> {
+  const byHost: ArchiveUsage['byHost'] = {};
+  const seen = new Set<string>();
+  let devices = 0;
+  let sessions = 0;
+  let bytes = 0;
+  for (const hostKey of hostKeys) {
+    const scope = scopeOf(hostKey);
+    if (seen.has(scope)) continue;
+    seen.add(scope);
+    const index = await loadArchives(scope);
+    const count = Object.keys(index).length;
+    const size = totalArchiveBytes(index);
+    byHost[scope] = { sessions: count, bytes: size };
+    if (count > 0) devices += 1;
+    sessions += count;
+    bytes += size;
+  }
+  return { devices, sessions, bytes, byHost };
+}
+
+/**
+ * 磁盘上存在离线档案索引的所有设备 key。
+ *
+ * 移除配对后档案还在（用户 2026-12-23：快照 / 下载 / 设置留在 App 里），
+ * 清理页靠这个把「已移除的设备」也列出来，否则那部分空间永远清不掉。
+ */
+export async function listArchiveScopes(): Promise<string[]> {
+  try {
+    const keys = await AsyncStorage.getAllKeys();
+    const prefix = ARCHIVE_INDEX_PREFIX + ':';
+    return keys
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length))
+      .filter((scope) => scope.length > 0);
+  } catch {
+    return [];
+  }
+}
+
 /** 写索引：先换内存，再落盘。落盘失败会抛错，让下载任务显式失败。 */
 async function persist(scope: string, next: ArchiveIndex): Promise<ArchiveIndex> {
   indexCaches.set(scope, next);

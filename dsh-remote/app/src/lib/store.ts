@@ -72,13 +72,16 @@ import {
   deleteAllArchives,
   deleteArchive,
   deleteArchives,
+  listArchiveScopes,
   loadArchives,
+  loadArchiveUsage,
   migrateArchiveHostScope,
   migrateLegacyArchives,
   patchArchiveEntry,
   readArchive,
   writeArchiveLive,
   writeArchiveSnapshot,
+  type ArchiveUsage,
 } from './archives';
 import {
   appVersion,
@@ -100,9 +103,11 @@ import {
 import {
   hostRecordFromMeta,
   hostRecordId,
+  loadActiveHostId,
   loadDefaultHostId,
   loadHosts,
   removeHostRecord,
+  saveActiveHostId,
   saveDefaultHostId,
   saveHosts,
   summarizeHosts,
@@ -126,11 +131,15 @@ import {
   type LinePrefs,
 } from './line-prefs';
 import { DeadlineError, withDeadline } from './deadline';
-import { migrateDownloadHistoryHostScope, migrateLegacyDownloadHistory } from './download-scope';
+import {
+  migrateDownloadHistoryHostScope,
+  migrateDownloadSettingsHostScope,
+  migrateLegacyDownloadHistory,
+  migrateLegacyDownloadSettings,
+} from './download-scope';
 import { getActiveHostKey, setActiveHostKey } from './host-scope';
 import { migrateWorkBuddyCheckHostScope, migrateLegacyWorkBuddyCheck } from './workbuddy-cache';
 import {
-  clearOfflineSnapshot,
   loadOfflineSnapshot,
   migrateOfflineSnapshotHostScope,
   saveOfflineSnapshot,
@@ -361,6 +370,8 @@ export interface RemoteActions {
   archiveDelete(sessionId: string): Promise<void>;
   /** 删除一批对话的离线档案（项目级），返回真正删掉的条数。 */
   archiveDeleteMany(sessionIds: readonly string[]): Promise<number>;
+  /** 删除指定设备名下的一批离线档案（清理页跨设备用），返回真正删掉的条数。 */
+  archiveDeleteManyInHost(hostId: string, sessionIds: readonly string[]): Promise<number>;
   /** 清空全部离线档案（设置页），返回删掉的条数。 */
   archiveDeleteAll(): Promise<number>;
   /** 项目级下载：逐个会话补齐/整段存；mode='follow' 时全部转成持续。 */
@@ -412,6 +423,8 @@ export interface RemoteActions {
   archiveCatchUp(sessionId?: string): Promise<void>;
   /** 重新读取索引（启动、清数据后）。 */
   refreshArchives(): Promise<void>;
+  /** 重新汇总「几台设备 · 几个对话 · 多少 MB」。 */
+  refreshArchiveUsage(): Promise<void>;
 
   /** 重新读一遍「哪些会话还有草稿」（列表页标「草稿」用）。 */
   refreshDrafts(): Promise<void>;
@@ -461,6 +474,8 @@ export interface RemoteState {
    * 菜单、列表角标和进度都从这里同步读，不需要 await。
    */
   archives: ArchiveIndex;
+  /** 所有设备的离线档案合计（设置页 / 清理页显示）。 */
+  archiveUsage: ArchiveUsage;
   /**
    * 「电脑上已经有新内容、但档案还没下到」的会话。
    *
@@ -616,6 +631,16 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
   let streamFailures = 0;
   /** 当前连接的主机记录 id（hosts 注册表里的 id）。 */
   let activeHostId: string | undefined;
+  /**
+   * 当前 client 属于哪台电脑（和 activeHostId 不一致的 client 一律不能用）。
+   *
+   * 2026-12-23 用户反馈的「默认设备和选中的设备之间反复横跳、设置串台」：
+   * 切换目标连不上时旧 client 还挂在 store 里，resume() 又拿它当当前电脑用，
+   * 于是界面作用域是 A、实际请求打到 B。这个变量就是用来堵住这条路的。
+   */
+  let clientHostId: string | undefined;
+  /** 每次真正换电脑 +1：还在路上的 restore / 切换结果必须作废。 */
+  let hostSwitchEpoch = 0;
   /** 当前这台设备的 deviceId（端到端加密握手要用）。 */
   let activeDeviceId: string | undefined;
 
@@ -686,6 +711,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       migrateArchiveLimitHostScope(fromKey, toKey),
       migrateOfflineSnapshotHostScope(fromKey, toKey),
       migrateDownloadHistoryHostScope(fromKey, toKey),
+      migrateDownloadSettingsHostScope(fromKey, toKey),
       migrateDraftHostScope(fromKey, toKey),
       migrateWorkBuddyCheckHostScope(fromKey, toKey),
     ]);
@@ -701,6 +727,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       migrateLegacyArchiveSettings(legacyHostKey),
       migrateLegacyArchiveLimit(legacyHostKey),
       migrateLegacyDownloadHistory(legacyHostKey),
+      migrateLegacyDownloadSettings(legacyHostKey),
       migrateLegacyDrafts(legacyHostKey),
       migrateLegacyWorkBuddyCheck(legacyHostKey),
     ]);
@@ -713,6 +740,23 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    * 过期的那次直接放弃，绝不把 A 的设置/档案写进 B 的界面。
    */
   async function activateHostScope(hostKey: string): Promise<void> {
+    // 真正换到另一台：先把上一台的界面数据清掉（内存快照已在 resetArchiveHostState
+    // 里存好），否则 A 的列表/设置会一直留在 B 的界面上。
+    if (get().hostScope !== undefined && get().hostScope !== hostKey) {
+      set({
+        archives: {},
+        archiveBehind: {},
+        archiveJob: undefined,
+        archiveFollowAll: false,
+        archiveAutoOrphans: false,
+        followProjects: {},
+        sessions: [],
+        workspaces: undefined,
+        host: undefined,
+        offlineSince: undefined,
+        draftIds: {},
+      });
+    }
     setActiveHostKey(hostKey);
     if (get().hostScope !== hostKey) set({ hostScope: hostKey });
     // 切回一台之前连过的电脑：先把上次的内存快照铺上（它不在线也能立刻看）。
@@ -746,8 +790,23 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     });
     await hydrateArchives(hostKey);
     if (activeHostId !== hostKey) return;
+    void refreshArchiveUsageNow();
     scheduleAutoFollow();
     reconcileArchiveLiveFollows();
+  }
+
+  /**
+   * 汇总所有设备（已配对 + 已移除但档案还在）的离线档案占用。
+   * 设置页显示「几台设备 · 几个对话 · 多少 MB」，清理页按设备分组。
+   */
+  async function refreshArchiveUsageNow(): Promise<void> {
+    const records = await loadHosts();
+    const scopes = new Set<string>();
+    for (const record of records) scopes.add(record.id);
+    if (activeHostId !== undefined) scopes.add(activeHostId);
+    for (const scope of await listArchiveScopes()) scopes.add(scope);
+    const usage = await loadArchiveUsage([...scopes]);
+    set({ archiveUsage: usage });
   }
 
   // Assistant deltas arrive per model chunk. Coalescing them into one state
@@ -1077,6 +1136,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       client.disconnect();
       client = null;
     }
+    clientHostId = undefined;
   }
 
   function requireClient(): RemoteClient {
@@ -1220,6 +1280,67 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
   }
 
   /**
+   * 进入某台电脑的作用域：断开旧 client、清空界面上的上一台数据，再铺这台自己的。
+   *
+   * 手动切换、restore 选定目标都走这里。2026-12-23 的「反复横跳 / 设置串台」根因
+   * 就是切换目标失败后旧 client 还挂着，界面作用域和实际连接不是同一台。
+   */
+  async function enterHost(id: string): Promise<void> {
+    const epoch = ++hostSwitchEpoch;
+    sessionGeneration += 1;
+    activeToken = null;
+    resetOriginRace();
+    flushAssistantFrames();
+    const sessionId = get().current.sessionId;
+    const active = client;
+    if (active && sessionId) {
+      try {
+        await active.closeSession(sessionId);
+      } catch {
+        // 换电脑前尽力关掉旧订阅。
+      }
+    }
+    if (hostSwitchEpoch !== epoch) return;
+    detachClient();
+    // 先把上一台的内存快照存好，再清界面。
+    resetArchiveHostState();
+    set({
+      connection: { status: 'idle' },
+      sessions: [],
+      workspaces: undefined,
+      sessionsLoading: false,
+      sessionsError: undefined,
+      current: createEmptyCurrent(),
+      approvals: [],
+      questions: [],
+      models: undefined,
+      host: undefined,
+      devices: [],
+      panel: undefined,
+      link: undefined,
+      account: undefined,
+      offlineSince: undefined,
+      hostChooser: undefined,
+    });
+    activeHostId = id;
+    activeDeviceId = undefined;
+    setActiveHostKey(id);
+    // 用户选过 / 自动选过哪台，就固定住这台（除非用户再手动换）。
+    void saveActiveHostId(id);
+    const [records, defaultId] = await Promise.all([loadHosts(), loadDefaultHostId()]);
+    if (hostSwitchEpoch !== epoch) return;
+    set({
+      hosts: summarizeHosts(records, {
+        online: hostOnlineMap(),
+        defaultHostId: defaultId,
+        activeHostId: id,
+      }),
+    });
+    await activateHostScope(id);
+    if (hostSwitchEpoch !== epoch) return;
+  }
+
+  /**
    * 探测一台电脑是否在线：先按已知地址挑出最快的一条，再读一次 /v1/health
    * 拿它当前的 hostId（地址可能变过）。
    *
@@ -1271,6 +1392,10 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       ? previous
       : undefined;
     activeHostId = id;
+    // 这个 client 属于这台电脑：后续 resume / 刷新只认它。
+    clientHostId = id;
+    // 一旦连上（自动选中或手动选中）就固定住：下次启动 / 断线重试都先打开它。
+    void saveActiveHostId(id);
     const alt = fallbackOrigin(origins, baseUrl);
     const records = await upsertHost({
       id,
@@ -1297,6 +1422,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     if (upgradedFrom !== undefined) await migrateHostScopedData(upgradedFrom, id);
     // 这台电脑自己的下载设置 / 离线档案：换电脑或升级 id 后立刻按新作用域加载。
     await activateHostScope(id);
+    void refreshArchiveUsageNow();
   }
 
   function hostOnlineMap(): Record<string, boolean> {
@@ -1320,10 +1446,20 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
    * 用一份单电脑元数据 + 令牌打开连接（restore / 切换电脑共用）。
    * 成功返回 true；失败时尽量加载离线快照并设置错误。
    */
-  async function openStoredHost(meta: StoredConnectionMeta, token: string): Promise<boolean> {
+  async function openStoredHost(
+    meta: StoredConnectionMeta,
+    token: string,
+    expectedHostId?: string,
+  ): Promise<boolean> {
+    const expected = expectedHostId ?? activeHostId;
+    // 已经在路上的 restore 发现用户又换了电脑：这次直接作废，别把新电脑的 client 摘掉。
+    if (expected !== undefined && activeHostId !== expected) return false;
+    // 旧 client 不管是不是同一台都先断掉：它重连时的回调可能还在写旧电脑的数据。
+    if (client !== null) detachClient();
     void saveDeviceId(meta.deviceId);
     const known = mergeOrigins([meta.baseUrl, meta.altBaseUrl], meta.origins ?? []);
     const choice = await chooseOrigin(known);
+    if (expected !== undefined && activeHostId !== expected) return false;
     const order = originsFromChoice(known, choice);
     set((state) => ({
       sessionsLoading: state.sessions.length === 0,
@@ -1343,9 +1479,17 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     try {
       const opened = await withDeadline(openClient(token, order), RESTORE_DEADLINE_MS, '电脑没有响应');
       next = opened.client;
+      if (expected !== undefined && activeHostId !== expected) {
+        next.disconnect();
+        return false;
+      }
       assertProtocol(opened.health);
       const host = await next.host();
       assertE2E(host);
+      if (expected !== undefined && activeHostId !== expected) {
+        next.disconnect();
+        return false;
+      }
       attachClient(next);
       next.connectEvents();
       const confirmed = choice?.attempts.filter((attempt) => attempt.ok).map((attempt) => attempt.origin) ?? [];
@@ -1388,6 +1532,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     } catch (error) {
       const failure = error instanceof DeadlineError ? new ApiError(0, 'timeout', error.message) : error;
       next?.disconnect();
+      if (client === next) detachClient();
+      // 连接期间用户又换了电脑：这次失败属于上一台，不能把错误/快照写到新电脑上。
+      if (expected !== undefined && activeHostId !== expected) return false;
       if (isApiError(failure) && (failure.status === 401 || failure.status === 403)) {
         activeToken = null;
         await clearToken();
@@ -1497,6 +1644,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     const sessionId = get().current.sessionId;
     const previous = get().connection;
     attachClient(opened.client);
+    clientHostId = activeHostId;
     activeToken = token;
     opened.client.connectEvents();
     // 新地址 + 切换前正在用的那条（刚证明过能通）；宿主自报的地址照旧合并进来，
@@ -3204,6 +3352,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           const host = await next.host();
           assertE2E(host);
           // 已经确定要切到这台新电脑了：先清掉上一台留在内存里的档案状态。
+          hostSwitchEpoch += 1;
           resetArchiveHostState();
           attachClient(next);
           // 永久性且可用的留下：正在用的 + 这次配对验证过的 + 宿主上报的；
@@ -3258,11 +3407,20 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         } catch (error) {
           lastError = error;
           if (keep !== null) {
-            // 添加电脑失败：原连接保持不动（客户端、令牌、界面状态都还原）。
+            // 添加电脑失败：如果新 client 已经挂上必须摘掉，否则界面回到旧电脑、
+            // 请求却打到新电脑（2026-12-23 串台问题）。原连接还在就继续用。
+            if (client !== null && clientHostId !== keep.hostId) detachClient();
             activeToken = keep.token;
             activeHostId = keep.hostId;
             activeDeviceId = keep.deviceId;
-            set({ connection: keep.connection, host: keep.host, devices: keep.devices });
+            void saveActiveHostId(keep.hostId ?? null);
+            set({
+              connection: client !== null
+                ? keep.connection
+                : { ...keep.connection, status: 'error', error: '添加电脑失败' },
+              host: keep.host,
+              devices: keep.devices,
+            });
           } else {
             detachClient();
             activeToken = null;
@@ -3290,26 +3448,28 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       // Android foreground events can overlap the launch/retry request.
       if (restoreInFlight) return restoreInFlight;
       restoreInFlight = (async () => {
+        const startEpoch = hostSwitchEpoch;
         // 每次重新决定连哪台，之前没选完的「选择电脑」都作废。
         if (get().hostChooser !== undefined) set({ hostChooser: undefined });
         // 多电脑：注册表里有记录就走多电脑流程；没有就走旧的单电脑流程
         // （第一次升级时顺便把旧的单电脑配对迁进注册表）。
         const records = await loadHosts();
+        if (hostSwitchEpoch !== startEpoch) return false;
         if (records.length === 0) {
           const [meta, token] = await Promise.all([loadConnectionMeta(), loadToken()]);
           if (!meta || !token) return false;
           const record = { ...hostRecordFromMeta(meta), lastConnectedAt: Date.now() };
           await saveHostToken(record.id, token);
           await upsertHost(record);
-          activeHostId = record.id;
           // 旧版全局数据归给这台（升级前唯一的一台）。
           await migrateLegacyHostData(record.id);
-          await activateHostScope(record.id);
+          await enterHost(record.id);
           await refreshHostSummaries({ [record.id]: true });
-          return openStoredHost(meta, token);
+          return openStoredHost(meta, token, record.id);
         }
         // 探测每台电脑是否在线（并行）。
         const probes = await Promise.all(records.map((record) => probeHost(record)));
+        if (hostSwitchEpoch !== startEpoch) return false;
         const merged = probes.map((probe) => probe.record);
         const onlineMap: Record<string, boolean> = {};
         for (const probe of probes) {
@@ -3317,6 +3477,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           if (probe.online) void upsertHost(probe.record);
         }
         const defaultId = await loadDefaultHostId();
+        const pinnedId = await loadActiveHostId();
+        if (hostSwitchEpoch !== startEpoch) return false;
         set({ hosts: summarizeHosts(merged, { online: onlineMap, defaultHostId: defaultId, activeHostId }) });
         // 旧版全局数据（档案 / 下载历史 / 持续下载开关……）归给升级前那台电脑。
         // 优先用上次连接的 meta.hostId；没有就默认电脑；再没有就最近连接的一台。
@@ -3330,9 +3492,14 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         if (legacyOwner !== undefined) await migrateLegacyHostData(legacyOwner.id);
         const onlineRecords = merged.filter((record) => onlineMap[record.id] === true);
         const defaultRecord = defaultId !== null ? merged.find((record) => record.id === defaultId) : undefined;
+        // 已经选过的电脑固定住（2026-12-23 用户要求）：优先上次选中/自动选中的那台，
+        // 其次才是默认电脑。这样默认电脑离线时手动连另一台，断线重试不会跳回默认电脑。
+        const pinnedRecord = pinnedId !== null ? merged.find((record) => record.id === pinnedId) : undefined;
         let target: HostRecord | undefined;
-        if (defaultRecord !== undefined) {
-          // 用户设了默认电脑：就打开它，哪怕现在连不上（走离线快照），不换成别的电脑。
+        if (pinnedRecord !== undefined) {
+          target = pinnedRecord;
+        } else if (defaultRecord !== undefined) {
+          // 还没选过：打开默认电脑，哪怕现在连不上（走离线快照），不换成别的电脑。
           target = defaultRecord;
         } else {
           if (defaultId !== null) void saveDefaultHostId(null);
@@ -3341,6 +3508,10 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         if (target === undefined && onlineRecords.length > 1) {
           // 没设默认、又有多台同时在线：让用户在主页选。
           resetArchiveHostState();
+          if (client !== null) detachClient();
+          activeHostId = undefined;
+          setActiveHostKey(undefined);
+          void saveActiveHostId(null);
           set({
             hostChooser: summarizeHosts(onlineRecords, { online: onlineMap, defaultHostId: defaultId, activeHostId }),
             sessionsLoading: false,
@@ -3360,20 +3531,40 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           if (token !== null) await saveHostToken(target.id, token);
         }
         if (token === null) {
+          if (activeHostId !== target.id || get().hostScope !== target.id) await enterHost(target.id);
           set({ sessionsLoading: false });
           setConnectionError('这台电脑需要重新配对');
           return false;
         }
-        activeHostId = target.id;
-        // 先切到这台电脑自己的作用域（离线快照 / 离线档案都靠它），再尝试连接。
-        await activateHostScope(target.id);
-        return openStoredHost(metaFromHost(target), token);
+        if (hostSwitchEpoch !== startEpoch) return false;
+        // 选中即固定：自动选中（默认 / 唯一在线）和手动选择一样，下次恢复先开它。
+        void saveActiveHostId(target.id);
+        if (activeHostId !== target.id || get().hostScope !== target.id) {
+          // 换到另一台：完整切换（断开旧 client + 清界面 + 读这台自己的数据）。
+          await enterHost(target.id);
+        } else {
+          // 同一台重试：保留界面上的离线数据，但绝不留着别的电脑的 client。
+          hostSwitchEpoch += 1;
+          if (client !== null) detachClient();
+          activeToken = null;
+          resetOriginRace();
+          sessionGeneration += 1;
+          set({
+            connection: { ...get().connection, status: 'connecting', error: undefined },
+            sessionsLoading: get().sessions.length === 0,
+            hostChooser: undefined,
+          });
+          if (get().hostScope !== target.id) await activateHostScope(target.id);
+        }
+        return openStoredHost(metaFromHost(target), token, target.id);
       })().finally(() => { restoreInFlight = null; });
       return restoreInFlight;
     },
 
     async resume() {
-      if (!client) {
+      // client 不是当前电脑的就当没有：以前这里拿旧电脑的 client 去 health()，
+      // 界面作用域却是新电脑，设置和快照就串台了。
+      if (!client || clientHostId !== activeHostId) {
         await get().actions.restore();
         return;
       }
@@ -3473,7 +3664,9 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         activeHostId = undefined;
         const defaultId = await loadDefaultHostId();
         if (defaultId === currentHostId) await saveDefaultHostId(null);
-        await Promise.all([clearToken(), clearConnectionMeta(), clearOfflineSnapshot(currentHostId)]);
+        // 配对删掉，但这台电脑的离线快照 / 档案 / 设置留在 App 里（用户 2026-12-23：
+        // 快照、下载、设置都存软件里，按设备绑定，不能因为断开就没了）。
+        await Promise.all([clearToken(), clearConnectionMeta()]);
         set({
           connection: { status: 'idle' },
           sessions: [],
@@ -3500,11 +3693,13 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           const next = remaining.find((record) => record.id === (defaultId === currentHostId ? null : defaultId)) ?? remaining[0];
           if (next !== undefined) await get().actions.switchHost(next.id);
         } else {
+          void saveActiveHostId(null);
           setActiveHostKey(undefined);
         }
         return;
       }
-      await Promise.all([clearToken(), clearConnectionMeta(), clearOfflineSnapshot()]);
+      await Promise.all([clearToken(), clearConnectionMeta()]);
+      void saveActiveHostId(null);
       setActiveHostKey(undefined);
       set({
         connection: { status: 'idle' },
@@ -3526,7 +3721,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     },
 
     async switchHost(id) {
-      if (id === activeHostId && client) return;
+      if (id === activeHostId && client && clientHostId === id) return;
       const records = await loadHosts();
       const record = records.find((item) => item.id === id);
       if (record === undefined) throw new Error('找不到这台电脑');
@@ -3537,45 +3732,11 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         if (token !== null) await saveHostToken(id, token);
       }
       if (token === null) throw new Error('这台电脑需要重新配对');
-      sessionGeneration += 1;
-      activeToken = null;
-      resetOriginRace();
-      flushAssistantFrames();
-      const sessionId = get().current.sessionId;
-      const active = client;
-      if (active && sessionId) {
-        try {
-          await active.closeSession(sessionId);
-        } catch {
-          // Best effort: we are about to switch to another computer.
-        }
-      }
-      detachClient();
-      resetArchiveHostState();
-      set({
-        connection: { status: 'idle' },
-        sessions: [],
-        workspaces: undefined,
-        sessionsLoading: false,
-        sessionsError: undefined,
-        current: createEmptyCurrent(),
-        approvals: [],
-        questions: [],
-        models: undefined,
-        host: undefined,
-        devices: [],
-        panel: undefined,
-        link: undefined,
-        account: undefined,
-        offlineSince: undefined,
-        hostChooser: undefined,
-      });
-      activeHostId = id;
-      setActiveHostKey(id);
-      const defaultId = await loadDefaultHostId();
-      set({ hosts: summarizeHosts(records, { online: hostOnlineMap(), defaultHostId: defaultId, activeHostId: id }) });
-      await activateHostScope(id);
-      await openStoredHost(metaFromHost(record), token);
+      // 用户手动选中就固定住这台（enterHost 里也会落盘）：连不上也停在它的离线数据上。
+      const epoch = hostSwitchEpoch + 1;
+      await enterHost(id);
+      if (hostSwitchEpoch !== epoch) return;
+      await openStoredHost(metaFromHost(record), token, id);
     },
 
     async renameHost(id, alias) {
@@ -3596,6 +3757,8 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       const records = await loadHosts();
       const target = id !== null && records.some((item) => item.id === id) ? id : null;
       await saveDefaultHostId(target);
+      // 设默认是用户手动指定要打开哪台：同步固定住它（下次启动不再被旧的选择带走）。
+      if (target !== null) void saveActiveHostId(target);
       set({ hosts: summarizeHosts(records, { online: hostOnlineMap(), defaultHostId: target, activeHostId }) });
     },
 
@@ -3606,24 +3769,28 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       const remaining = await removeHostRecord(id);
       const defaultId = await loadDefaultHostId();
       if (defaultId === id) await saveDefaultHostId(null);
+      const pinnedId = await loadActiveHostId();
+      if (pinnedId === id) void saveActiveHostId(null);
       if (id === activeHostId) {
-        activeHostId = undefined;
-        resetArchiveHostState();
-        setActiveHostKey(undefined);
-        set({
-          hosts: summarizeHosts(remaining, {
-            online: hostOnlineMap(),
-            defaultHostId: defaultId === id ? null : defaultId,
-            activeHostId: undefined,
-          }),
-        });
         if (remaining.length > 0) {
+          set({
+            hosts: summarizeHosts(remaining, {
+              online: hostOnlineMap(),
+              defaultHostId: defaultId === id ? null : defaultId,
+              activeHostId,
+            }),
+          });
           await get().actions.switchHost(remaining[0]!.id);
         } else {
+          activeHostId = undefined;
+          activeDeviceId = undefined;
+          resetArchiveHostState();
+          setActiveHostKey(undefined);
           sessionGeneration += 1;
           activeToken = null;
           detachClient();
-          await Promise.all([clearToken(), clearConnectionMeta(), clearOfflineSnapshot(id)]);
+          // 同样只删配对，不删这台电脑留在 App 里的快照 / 档案 / 设置。
+          await Promise.all([clearToken(), clearConnectionMeta()]);
           set({
             connection: { status: 'idle' },
             sessions: [],
@@ -3641,6 +3808,11 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
             account: undefined,
             offlineSince: undefined,
             hostChooser: undefined,
+            hosts: summarizeHosts(remaining, {
+              online: hostOnlineMap(),
+              defaultHostId: defaultId === id ? null : defaultId,
+              activeHostId: undefined,
+            }),
           });
         }
         return;
@@ -3673,11 +3845,11 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
 
     async refreshSessions() {
       const active = client;
-      if (!active) return;
+      if (!active || clientHostId !== activeHostId) return;
       set({ sessionsLoading: true, sessionsError: undefined });
       try {
         const catalog = await readSessionCatalog((cursor) => active.listSessions({ limit: 100, cursor }));
-        if (client !== active) return;
+        if (client !== active || clientHostId !== activeHostId) return;
         set({ ...catalog, sessionsLoading: false, offlineSince: undefined });
         // 「持续下载全部」开着：新出现的对话自动开始存。
         scheduleAutoFollow();
@@ -4496,6 +4668,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         }
         if (final.mode !== 'follow') forgetArchiveLive(sessionId, { hostKey: scope });
         reconcileArchiveLiveFollows();
+        void refreshArchiveUsageNow();
       } catch (error) {
         if (scope !== archiveScopeKey()) return;
         set({ archiveJob: undefined });
@@ -4544,6 +4717,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
         );
         if (final !== null && final.mode !== 'follow') forgetArchiveLive(sessionId, { hostKey: scope });
         reconcileArchiveLiveFollows();
+        void refreshArchiveUsageNow();
       } catch (error) {
         if (scope !== archiveScopeKey()) return;
         set({ archiveJob: undefined });
@@ -4588,6 +4762,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       }
       reconcileArchiveLiveFollows();
       if (scope === archiveScopeKey()) archiveNotice('已删除离线档案');
+      void refreshArchiveUsageNow();
     },
 
     async archiveDeleteMany(sessionIds) {
@@ -4609,6 +4784,29 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       if (scope === archiveScopeKey()) {
         archiveNotice(removed > 0 ? '已删除 ' + removed + ' 个离线档案' : '这些对话没有离线档案');
       }
+      void refreshArchiveUsageNow();
+      return removed;
+    },
+
+    async archiveDeleteManyInHost(hostId, sessionIds) {
+      const ids = [...new Set(sessionIds)];
+      const removed = await deleteArchives(ids, hostId);
+      // 删的就是当前设备：内存里的索引和角标也一起清掉。
+      if (hostId === archiveScopeKey()) {
+        for (const id of ids) forgetArchiveLive(id, { clearFile: false, hostKey: hostId });
+        set((state) => {
+          const next = { ...state.archives };
+          const behind = { ...state.archiveBehind };
+          for (const id of ids) {
+            delete next[id];
+            delete behind[id];
+          }
+          return { archives: next, archiveBehind: behind };
+        });
+        reconcileArchiveLiveFollows();
+        if (removed > 0) archiveNotice('已删除 ' + removed + ' 个离线档案');
+      }
+      void refreshArchiveUsageNow();
       return removed;
     },
 
@@ -4753,6 +4951,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
           );
         }
         reconcileArchiveLiveFollows();
+        void refreshArchiveUsageNow();
       }
       return { total: list.length, done, skipped, failed, cancelled: signal.cancelled };
     },
@@ -4768,6 +4967,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       if (scope === archiveScopeKey()) {
         archiveNotice(removed > 0 ? '已清空 ' + removed + ' 个离线档案' : '没有离线档案');
       }
+      void refreshArchiveUsageNow();
       return removed;
     },
 
@@ -4829,6 +5029,11 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
       if (scope !== archiveScopeKey()) return;
       // 打开设置页时如果已开着自动清理，顺便清一次（列表已加载的前提下）。
       void pruneOrphanArchives();
+      void refreshArchiveUsageNow();
+    },
+
+    async refreshArchiveUsage() {
+      await refreshArchiveUsageNow();
     },
 
     async refreshDrafts() {
@@ -4913,6 +5118,7 @@ export const useRemoteStore = create<RemoteState>()((set, get) => {
     host: undefined,
     devices: [],
     archives: {},
+    archiveUsage: { devices: 0, sessions: 0, bytes: 0, byHost: {} },
     archiveBehind: {},
     draftIds: {},
     archiveFollowAll: false,

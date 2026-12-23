@@ -434,21 +434,6 @@ export default function SettingsScreen() {
             onRetry={() => router.replace({ pathname: '/', params: { add: '1' } })}
             onDismiss={() => actions.clearError()}
           />
-        ) : connection.error ? (
-          <ErrorBanner
-            message={connection.error}
-            onRetry={() => {
-              void (async () => {
-                setBusy(true);
-                try {
-                  await actions.resume();
-                } finally {
-                  setBusy(false);
-                }
-              })();
-            }}
-            onDismiss={() => actions.clearError()}
-          />
         ) : null}
 
         {error ? <ErrorBanner message={error} onDismiss={() => setError(undefined)} /> : null}

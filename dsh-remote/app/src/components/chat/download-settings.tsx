@@ -14,6 +14,7 @@ import { AppButton } from '../common/app-button';
 import { FolderIcon } from '../common/icons';
 import { SectionCard } from '../common/screen';
 import { ArchiveStorageSection } from './archive-settings';
+import { useRemoteStore } from '../../lib/store';
 
 const DEFAULT_LOCATION = '系统分享 / 应用目录';
 
@@ -26,6 +27,8 @@ export function DownloadSettingsSection() {
   const [settings, setSettings] = useState<DownloadSettings>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  // 每台电脑各自一份下载位置：切电脑后重新读当前这台的值。
+  const hostScope = useRemoteStore((state) => state.hostScope);
 
   useEffect(() => {
     let active = true;
@@ -37,7 +40,7 @@ export function DownloadSettingsSection() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [hostScope]);
 
   const chooseFolder = () => {
     setBusy(true);
@@ -104,7 +107,8 @@ export function DownloadSettingsSection() {
         </Text>
       ) : null}
       {/* 离线档案：用量 / 保存位置 / 导出与清空（同一个「下载」卡片里）。 */}
-      <ArchiveStorageSection />
+      {/* 切设备就重建：上限、自定义输入等状态不能沿用上一台。 */}
+      <ArchiveStorageSection key={hostScope ?? 'none'} />
     </SectionCard>
   );
 }
