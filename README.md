@@ -99,10 +99,11 @@
 
 ## 反馈与联系
 
-遇到问题或有建议，欢迎通过 GitHub **Issues** 反馈：
+遇到问题或有建议，可以通过下面任一方式联系（按推荐顺序）：
 
-- **提交问题**：<https://github.com/qiufengxixu/dsh-remote-alt/issues/new/choose>（需要 GitHub 账号）
-- **查看 / 搜索已有问题**：<https://github.com/qiufengxixu/dsh-remote-alt/issues>
+1. **B 站私信**：<https://space.bilibili.com/109438741>（UID：109438741）
+2. **QQ 邮箱**：<qfxixu@qq.com>
+3. **GitHub Issues**：<https://github.com/qiufengxixu/dsh-remote-alt/issues>（提交新问题：<https://github.com/qiufengxixu/dsh-remote-alt/issues/new/choose>，需要 GitHub 账号）
 
 提交 Bug 时请尽量写清楚：
 
@@ -112,7 +113,7 @@
 4. 连接方式：局域网直连 / 樱花 frp / Tailscale；
 5. 有报错文字、截图或录屏更好；电脑端插件日志在 `<DSH_HOME>/plugins/dsh-remote/error.log`。
 
-**注意**：Issue 是公开的，请不要粘贴配对码、设备令牌、模型 API Key、密码等敏感信息。
+**注意**：无论用哪种方式，都不要发送配对码、设备令牌、模型 API Key、密码等敏感信息；GitHub Issue 是公开的，尤其注意。
 
 提交前建议先看 [安装说明](安装说明.md) 的常见问题，并搜索一下是否已有相同 Issue。
 
