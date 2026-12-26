@@ -97,6 +97,25 @@
 | [Android 构建](dsh-remote/docs/build-android.md) | 构建环境、命令与签名说明 |
 | [验证记录](dsh-remote/docs/verification/README.md) | 各版本检查范围与结果 |
 
+## 反馈与联系
+
+遇到问题或有建议，欢迎通过 GitHub **Issues** 反馈：
+
+- **提交问题**：<https://github.com/qiufengxixu/dsh-remote-alt/issues/new/choose>（需要 GitHub 账号）
+- **查看 / 搜索已有问题**：<https://github.com/qiufengxixu/dsh-remote-alt/issues>
+
+提交 Bug 时请尽量写清楚：
+
+1. 遇到了什么问题、怎么操作会出现（复现步骤）、实际结果和期望结果；
+2. App 版本（App「设置 → 关于」里能看到）、电脑插件版本、DSH 版本；
+3. 手机型号和 Android 版本；
+4. 连接方式：局域网直连 / 樱花 frp / Tailscale；
+5. 有报错文字、截图或录屏更好；电脑端插件日志在 `<DSH_HOME>/plugins/dsh-remote/error.log`。
+
+**注意**：Issue 是公开的，请不要粘贴配对码、设备令牌、模型 API Key、密码等敏感信息。
+
+提交前建议先看 [安装说明](安装说明.md) 的常见问题，并搜索一下是否已有相同 Issue。
+
 ## 开发与测试
 
 ```bash

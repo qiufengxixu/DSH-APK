@@ -1,0 +1,106 @@
+name: Bug 反馈
+description: 报告 App 或电脑插件的问题
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先看一下 [安装说明](https://github.com/qiufengxixu/dsh-remote-alt/blob/main/%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E.md) 里的常见问题，并搜索一下是否已经有相同的 Issue。
+
+        **请不要在 Issue 里粘贴配对码、设备令牌、模型 API Key、密码等敏感信息**（Issue 是公开的）。
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 简单说明遇到了什么问题
+      placeholder: 例如：连接上电脑后，打开某个对话一直显示加载中
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 怎么操作会出问题，越具体越好
+      placeholder: |
+        1. 打开 App，连接电脑
+        2. 点进某个项目 / 对话
+        3. 点「发送」
+        4. 出现……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的结果
+      description: 你觉得正常情况下应该是什么样
+    validations:
+      required: false
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际的结果
+      description: 实际发生了什么；有报错文字可以原样贴出来
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App 版本
+      description: 在 App「设置 → 关于」里能看到
+      placeholder: 例如 0.5.30
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 电脑插件版本
+      description: 在 App「设置 → 关于」或电脑 DSH「设置 → 远程控制」里能看到；不确定可写「不知道」
+      placeholder: 例如 0.3.50
+    validations:
+      required: true
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH 版本
+      description: 电脑上的 DeepSeek Harness 版本；不确定可写「不知道」
+      placeholder: 例如 0.3.0
+    validations:
+      required: false
+  - type: input
+    id: device
+    attributes:
+      label: 手机型号和 Android 版本
+      placeholder: 例如 小米 14 / Android 15
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: 连接方式
+      options:
+        - 局域网直连（同一个 Wi-Fi）
+        - 樱花 frp / 公网入口
+        - Tailscale
+        - 不确定 / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 截图、录屏或日志
+      description: |
+        可以直接拖入截图。电脑端插件日志在 `<DSH_HOME>/plugins/dsh-remote/error.log`（默认 `~/.dsh/plugins/dsh-remote/error.log`，Windows 是 `C:\Users\<用户名>\.dsh\plugins\dsh-remote\error.log`），贴之前请把里面的 IP、令牌等信息删掉。
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已经检查过，内容里没有配对码、设备令牌、API Key、密码等敏感信息
+          required: true
+        - label: 我搜索过已有的 Issue，没有找到相同的问题
+          required: false

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安装与连接说明（先看这里）
+    url: https://github.com/qiufengxixu/dsh-remote-alt/blob/main/%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E.md
+    about: 装插件、装 App、配对连接、常见问题
+  - name: 最新版本下载
+    url: https://github.com/qiufengxixu/dsh-remote-alt/releases/latest
+    about: 下载最新的 APK 和插件包

@@ -1,0 +1,30 @@
+name: 功能建议
+description: 提出新功能或改进建议
+title: "[建议] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提建议。请尽量说明使用场景，不需要写实现方案。
+  - type: textarea
+    id: idea
+    attributes:
+      label: 想要什么功能 / 改进
+      placeholder: 例如：希望手机端支持搜索会话
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么需要 / 现在哪里不方便
+    validations:
+      required: false
+  - type: input
+    id: app-version
+    attributes:
+      label: App 版本（可选）
+      placeholder: 例如 0.5.30
+    validations:
+      required: false
