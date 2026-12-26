@@ -94,6 +94,40 @@ export function groupSessionProjects(rows: readonly SessionRow[], workspaces?: r
     (b.sessions[0]?.updatedAt ?? 0) - (a.sessions[0]?.updatedAt ?? 0));
 }
 
+/**
+ * Where a project card's「新建会话」creates its chat.
+ *
+ * 未分组 / 未指定项目 have neither a workspace nor a directory. A chat cannot
+ * be created "into" them, and an empty target would let the host pick whichever
+ * project was used last — the new chat would silently show up in another
+ * folder. Return undefined so the screen hides the entry instead.
+ */
+export function projectCreateTarget(
+  project: Pick<SessionProject, 'workspaceId' | 'cwd'>,
+): { workspaceId: string } | { cwd: string } | undefined {
+  const workspaceId = project.workspaceId?.trim();
+  if (workspaceId) return { workspaceId };
+  const cwd = project.cwd?.trim();
+  if (cwd) return { cwd };
+  return undefined;
+}
+
+/**
+ * Whether a project card shows「新建对话」.
+ *
+ * Real projects always can. The pseudo projects (未分组 / 未指定项目) only can
+ * when there is no real project at all: the host then either initializes DSH's
+ * default Workspace or falls back to an ungrouped session — the only place
+ * available. With real projects present the pseudo card must stay hidden, or
+ * the plugin would guess another project.
+ */
+export function projectCanCreate(
+  project: Pick<SessionProject, 'workspaceId' | 'cwd'>,
+  hasRealProject: boolean,
+): boolean {
+  return projectCreateTarget(project) !== undefined || !hasRealProject;
+}
+
 function projectName(path: string): string {
   return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 }

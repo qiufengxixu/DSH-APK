@@ -1070,6 +1070,29 @@ export class DshBridge {
     return owner ?? workspaces[0];
   }
 
+  /**
+   * The first-use default Workspace DSH creates when nothing exists yet.
+   *
+   * With zero Workspaces and zero sessions `preferredWorkspace()` has nothing
+   * to pick. DSH's own `workspaceController.initializeDefault()` is the
+   * supported way to create `<Documents>/deepseek-harness/default-workspace`
+   * for exactly that state (it refuses once any Workspace or session exists),
+   * so the phone's empty-state「新建会话」gets a real project instead of an
+   * 未分组 draft. Hosts without that method keep the old bare request.
+   */
+  async ensureDefaultWorkspace() {
+    const controller = this.ctx.get('workspaceController');
+    if (!controller || typeof controller.initializeDefault !== 'function') return undefined;
+    try {
+      const value = await controller.initializeDefault(freshSignal());
+      const id = value?.workspace?.workspaceId;
+      if (typeof id === 'string' && id.length > 0) return { id };
+    } catch {
+      // First-use initialization is best effort: fall back to the bare request.
+    }
+    return undefined;
+  }
+
   async archiveSession(sessionId) {
     const service = this.workspaceArchiveService();
     if (service === undefined) throw bridgeError('feature-unavailable', '当前 DSH 没有提供归档接口。');
@@ -1164,7 +1187,10 @@ export class DshBridge {
     } else {
       // No target at all: DSH would use its process cwd (the profile directory)
       // and the draft would be a permanent 未分组 entry on both ends.
-      const workspace = await this.preferredWorkspace();
+      let workspace = await this.preferredWorkspace();
+      // 没有项目也没有会话：让 DSH 自己建首次使用的默认项目（Documents 下），
+      // 会话就落在真实项目里，而不是又造一条未分组草稿。
+      if (workspace === undefined) workspace = await this.ensureDefaultWorkspace();
       if (workspace !== undefined) request.workspaceId = workspace.id;
     }
     if (typeof input.agentPreset === 'string' && input.agentPreset.length > 0) request.agentPreset = input.agentPreset;

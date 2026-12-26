@@ -6622,6 +6622,84 @@ API 返回 200，`github.com/.../releases/latest` 与 `expanded_assets` 页面�
   `346CEE6AC580EE61BEB934BCD1AFA75F637C7949EA9BB72735B75131709974E3`。
   插件无改动（仍 0.3.51）。
 
+### 14.200 App 0.5.36：去掉首页底部重复的「新建会话」；设置里加「反馈问题」（2026-12-26）
+
+用户提出三个问题：文件夹里的「新增会话」是否真的落在该文件夹？首页底部的「新增会话」是什么逻辑？两者是否重复？
+
+查证：
+
+- 文件夹入口传 `workspaceId`（没有时传 `cwd`，插件先用 `resolveByPath` 解析成已注册的
+  workspace），确实建在该项目里，不会落到别的目录。
+- **这是个 bug**：`未分组` / `未指定项目` 这两个伪项目既没有 `workspaceId` 也没有 `cwd`，
+  却也渲染了「新建对话」，点击时传空目标 → 插件 `preferredWorkspace()` 选「最近一次对话
+  所在的项目」，于是点在未分组里、新对话却出现在别的文件夹。
+- 首页底部按钮同样传空目标，走的也是 `preferredWorkspace()`（最近一条未归档主会话所属的
+  项目，没有会话时取注册表第一个）。既不是「上次目录」也不是「未分组」，本质是替用户猜
+  文件夹。
+- 每个文件夹已经有两个入口（卡片底部「新建对话」+ ⋯ 菜单「在此项目新建对话」），全局
+  按钮只是第三次猜目标，没有独立能力 → 按用户要求去掉。
+
+改动：
+
+| 文件 | 改动 |
+|---|---|
+| `app/src/app/sessions.tsx` | 删掉列表页底部整栏（全局「新建会话」+「断线中」提示，连接状态顶部已有）；空状态文案改为「在电脑上打开一个项目…」 |
+| `app/src/app/sessions.tsx` | 文件夹「新建对话」仍在展开后的列表里，但从最底部移到**最上面**；样式保持原样（整行宽、`min-h-12`、纯文字按钮），只加了和会话行之间的一条分隔线 |
+| `app/src/app/sessions.tsx` | 伪项目不渲染入口；⋯ 菜单的「在此项目新建对话」只在有目标时出现 |
+| `app/src/lib/projects.ts` | 新增纯函数 `projectCreateTarget()`：workspace 优先、其次 cwd、两者都没有返回 `undefined` |
+| `app/src/lib/__tests__/projects.test.ts` | 新增 2 条回归：workspace 优先 / cwd 回退 / 空白视为无目标；未分组与未指定项目无入口、已注册项目保留 workspace id |
+| `docs/screenshots.md` | 「底部入口用于新建会话」改为项目卡片上的入口 |
+
+插件侧不变：`preferredWorkspace()` 仍保留，兼容旧版 App 发来的空目标请求。
+
+设置 → 关于 新增「反馈问题」：
+
+- 位置：`关于` 卡片里、更新行下面；左边文字、右边「去反馈」小按钮，点开底部弹层。
+- 弹层（`Modal` + `WallpaperPlate`）：标题「反馈问题」，说明「优先按从上到下选择反馈方式」；
+  渠道顺序 `FEEDBACK_CHANNELS` = B 站私信（UID 109438741）→ QQ 邮箱（qfxixu@qq.com）→
+  GitHub Issues（qiufengxixu/dsh-remote-alt 新建 Issue，标题预填 `[Bug] `）→ 复制诊断信息。
+- 点渠道时同时复制对应内容：B 站复制 UID、QQ 邮箱复制邮箱地址、GitHub 复制新建 Issue 的网址；
+  行下小字短暂显示「已复制…」，随后恢复。打开链接失败用 `lib/app-alert` 的 Alert 提示。
+- 诊断信息（`lib/feedback.ts`）只含 App 版本、电脑插件版本、DSH 版本、手机 Android 版本/机型、
+  连接方式；输入里没有 token / 配对码 / 地址，测试里也传了额外字段确认不会被写进文本。
+- 新增 `app/src/lib/feedback.ts`、`app/src/components/common/feedback-sheet.tsx`、
+  `app/src/lib/__tests__/feedback.test.mjs`（6 条）。
+
+验证：App 测试 **786/786**、`tsc --noEmit`、`expo lint` 通过。
+
+版本：App **0.5.36**（versionCode **247**）；APK `dsh-remote-0.5.36.apk`，
+76,002,394 B，SHA-256
+`FA274602EBB4647139B51013454C2BED1F48B73041A11EAF0BA4338DDD333511`。
+插件无改动（仍 0.3.51）。
+
+### 14.201 App 0.5.37 + 插件 0.3.52：没有项目也没有会话时也能新建；反馈弹层三行统一（2026-12-26）
+
+用户问：没有任何会话时 App 还能不能新建对话？查下来分两种：
+
+- 有项目（workspace）但没有会话：能，项目卡片来自 workspace 目录，展开后最上面就是「新建对话」。
+- 连项目也没有：0.5.36 删掉底部全局按钮后就没有入口了（**这是个 bug**）。0.5.35 及以前是靠底部
+  全局按钮发空目标，DSH 用进程目录建会话，落在「未分组」——能用，但会造未分组草稿。
+
+修法：
+
+- App 空状态（只在连着、且项目数为 0 时）加回「新建会话」按钮。
+- 插件 `bridge.createSession`：没有目标且 `preferredWorkspace()` 为空时，调用 DSH 自己的
+  `workspaceController.initializeDefault()`，由 DSH 在 `Documents/deepseek-harness/default-workspace`
+  建首次使用的默认项目，再把会话建进去；不满足条件（已有会话等）或宿主没有该接口时退回原来的空目标请求。
+- 一个真实项目都没有、只剩「未分组 / 未指定项目」时，伪项目卡片也显示「新建对话」；有真实项目时仍隐藏
+  （否则插件会挑最近项目，落错文件夹）。新增纯函数 `projectCanCreate()` + 回归测试。
+- 反馈弹层：去掉第一行 B 站私信的推荐高亮（主色描边 + 淡蓝底），三个渠道统一成只有描边。
+
+验证：App **787/787**、插件 **271/271**、`tsc --noEmit`、`expo lint` 通过。
+
+版本：App **0.5.37**（versionCode **248**）；APK `dsh-remote-0.5.37.apk`，
+76,002,394 B，SHA-256
+`2EA68C5DBDC176F094073A0C26633513D949E3884B1482EC7731AB387DEE1999`。
+插件 **0.3.52**：`dsh-remote-harness-0.3.52.tgz`，208,307 B，SHA-256
+`C3171582B3E2DF90A68880C7F2BBF1E99A1212C903D6DAEA3A14131CEF20B491`。
+本机 profile 已同步到 0.3.52（`.dsh-remote-harness-0.3.51.bak` 为上一版，0.3.48 的旧备份已删），
+插件需要重启 DSH 才生效。
+
 ## 15. 已知限制
 
 - 中断后重试仍失败时，App 只重试 3 次；缓存里的 `dsh-download-part-*` 会留着等同一 URL 再续（目前没有按时间清理）。

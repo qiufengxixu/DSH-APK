@@ -22,9 +22,11 @@ import { BackIcon, ChevronRightIcon, PowerIcon, RefreshIcon, ScanIcon, ShareIcon
 import { ScreenFrame, ScreenTitle, SectionCard } from '../components/common/screen';
 import { HostRenameSheet } from '../components/common/host-rename-sheet';
 import { AppUpdateSetting } from '../components/common/app-update-setting';
+import { FeedbackSheet } from '../components/common/feedback-sheet';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '../components/menu';
 import { appVersion } from '../lib/config';
 import { describeError } from '../lib/errors';
+import { buildFeedbackDiagnostics } from '../lib/feedback';
 import { formatPlatform } from '../lib/format';
 import { hostDisplayName, type HostSummary } from '../lib/hosts';
 import { accountHint, accountRows } from '../lib/account';
@@ -85,6 +87,20 @@ export default function SettingsScreen() {
   const linePrefsSaved = useRemoteStore((state) => state.linePrefsSaved);
   // 公网这一类的具体名字（樱花 frp / Cloudflare 隧道 / …），认不出来才是「公网」。
   const publicName = publicLineName(host?.publicUrl);
+  // 反馈用的环境信息：只有版本号、手机系统/机型和连接方式（不含 token / 配对码 / 地址）。
+  const androidConstants = Platform.OS === 'android'
+    ? (Platform.constants as { Brand?: string; Model?: string })
+    : undefined;
+  const feedbackDiagnostics = buildFeedbackDiagnostics({
+    appVersion: appVersion(),
+    pluginVersion: host?.pluginVersion,
+    dshVersion: host?.dshVersion,
+    androidVersion: Platform.OS === 'android' ? Platform.Version : undefined,
+    deviceBrand: androidConstants?.Brand,
+    deviceModel: androidConstants?.Model,
+    linkVia: link?.via,
+    publicLine: publicName,
+  });
 
   const { color: mutedColor } = useResolveClassNames('text-muted');
 
@@ -128,6 +144,7 @@ export default function SettingsScreen() {
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [linesOpen, setLinesOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [shuttingDown, setShuttingDown] = useState(false);
   const [rebooting, setRebooting] = useState(false);
@@ -811,6 +828,17 @@ export default function SettingsScreen() {
         <SectionCard title="关于">
           <InfoRow label="App" value={'DSH Remote ' + appVersion()} />
           <AppUpdateSetting />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="反馈问题"
+            onPress={() => setFeedbackOpen(true)}
+            className="flex-row items-center justify-between gap-2 py-1.5 active:opacity-70"
+          >
+            <Text className="text-sm text-muted">反馈问题</Text>
+            <View className="rounded-full border border-border bg-surface px-2.5 py-1">
+              <Text className="text-[12px] text-primary">去反馈</Text>
+            </View>
+          </Pressable>
           <InfoRow label="协议" value={'移动协议 v' + PROTOCOL_VERSION} />
           <InfoRow label="局域网直连" value="同一 WiFi，明文 HTTP" />
           <InfoRow label="Tailscale" value="自己的 tailnet，直连或中继" />
@@ -841,6 +869,11 @@ export default function SettingsScreen() {
         placeholder={renameTarget?.name || renameTarget?.baseUrl || ''}
         onClose={() => setRenameTarget(undefined)}
         onSubmit={applyRename}
+      />
+      <FeedbackSheet
+        visible={feedbackOpen}
+        diagnostics={feedbackDiagnostics}
+        onClose={() => setFeedbackOpen(false)}
       />
     </ScreenFrame>
   );

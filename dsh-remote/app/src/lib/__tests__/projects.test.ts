@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupSessionProjects, isSubagentSession, readAllSessions, readSessionCatalog, sessionSubagents } from '../projects.ts';
+import { groupSessionProjects, isSubagentSession, projectCanCreate, projectCreateTarget, readAllSessions, readSessionCatalog, sessionSubagents } from '../projects.ts';
 import type { SessionRow } from '../types.ts';
 
 test('groups main conversations by directory, normalizing Windows paths only', () => {
@@ -111,4 +111,32 @@ test('catalog reading crosses the 100-row boundary without losing projects or ma
   assert.equal(projects.every((project) => project.sessions.length === 1), true);
   assert.equal((await readSessionCatalog(async () => ({ items: [], workspaces: [] }))).workspaces?.length, 0);
   assert.equal((await readSessionCatalog(async () => ({ items: [] }))).workspaces, undefined);
+});
+
+test('a project creates its chat in its own workspace or directory, never by guessing', () => {
+  assert.deepEqual(projectCreateTarget({ workspaceId: 'w1', cwd: 'D:/demo' }), { workspaceId: 'w1' });
+  assert.deepEqual(projectCreateTarget({ workspaceId: ' w1 ' }), { workspaceId: 'w1' });
+  assert.deepEqual(projectCreateTarget({ cwd: ' D:/demo ' }), { cwd: 'D:/demo' });
+  assert.deepEqual(projectCreateTarget({ workspaceId: '', cwd: '   ' }), undefined);
+  assert.deepEqual(projectCreateTarget({}), undefined);
+});
+
+test('未分组 and 未指定项目 have no create target, while a registered project keeps its workspace id', () => {
+  const ungrouped = groupSessionProjects([{ sessionId: 'loose', workspaceId: null, cwd: 'D:/registered' }], []);
+  assert.equal(ungrouped[0].name, '未分组');
+  assert.equal(projectCreateTarget(ungrouped[0]), undefined);
+  const noProject = groupSessionProjects([{ sessionId: 'loose' }]);
+  assert.equal(noProject[0].name, '未指定项目');
+  assert.equal(projectCreateTarget(noProject[0]), undefined);
+  const [registered] = groupSessionProjects([], [{ id: 'w1', title: '项目', path: 'D:/demo' }]);
+  assert.deepEqual(projectCreateTarget(registered), { workspaceId: 'w1' });
+});
+
+test('the pseudo project only offers new-chat when there is no real project to fall into', () => {
+  assert.equal(projectCanCreate({ workspaceId: 'w1' }, true), true);
+  assert.equal(projectCanCreate({ cwd: 'D:/demo' }, true), true);
+  assert.equal(projectCanCreate({}, true), false);
+  assert.equal(projectCanCreate({}, false), true);
+  // 真实项目在只有它一个时也照常能建。
+  assert.equal(projectCanCreate({ workspaceId: 'w1' }, false), true);
 });

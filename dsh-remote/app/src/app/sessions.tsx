@@ -27,7 +27,7 @@ import { formatRelativeTime } from '../lib/format';
 import { hostDisplayName } from '../lib/hosts';
 import { archiveBadgeLabel, formatArchiveBytes, isArchiveStale } from '../lib/archive-format';
 import { useRemoteStore } from '../lib/store';
-import { groupSessionProjects, type SessionProject } from '../lib/projects';
+import { groupSessionProjects, projectCanCreate, projectCreateTarget, type SessionProject } from '../lib/projects';
 import type { CreateSessionOptions, SessionRow } from '../lib/types';
 import type { ArchiveEntry } from '../lib/archive-format';
 
@@ -129,6 +129,12 @@ const draftIds = useRemoteStore((state) => state.draftIds);
   const [createError, setCreateError] = useState<string | undefined>();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const projects = useMemo(() => groupSessionProjects(sessions, workspaces), [sessions, workspaces]);
+  // 一个真实项目都没有（只剩未分组 / 未指定项目）时，那个伪项目也要留「新建对话」：
+  // 宿主会先尝试建 DSH 的默认项目，建不了就落在未分组 —— 这是唯一可去的地方。
+  const hasRealProject = useMemo(
+    () => projects.some((project) => project.workspaceId !== undefined || project.cwd !== undefined),
+    [projects],
+  );
   const mainSessionCount = projects.reduce((total, project) => total + project.sessions.length, 0);
   // Which session is blocked on an answer. A question wins over an approval
   // because a pending question stops tool execution entirely.
@@ -468,7 +474,8 @@ const draftIds = useRemoteStore((state) => state.draftIds);
               <EmptyState
                 icon={<ChatIcon size={24} color={typeof primaryColor === 'string' ? primaryColor : undefined} />}
                 title="还没有会话"
-                description="在电脑上开始一个会话，或点下方按钮新建一个。"
+                description="在电脑上打开一个项目，或在这里直接新建一个会话。"
+                action={<AppButton onPress={() => void createSession()}>新建会话</AppButton>}
               />
             ) : (
               <EmptyState
@@ -517,6 +524,9 @@ const draftIds = useRemoteStore((state) => state.draftIds);
           const projectFollowing = followProjects[item.id] === true;
           // 项目里还有几条对话留着草稿：折叠状态下也要看得出来。
           const draftCount = item.sessions.filter((row) => draftIds[row.sessionId] === true).length;
+          // 真实项目用自己的 workspace/cwd；未分组这类伪项目只在没有真实项目时才给入口。
+          const createTarget = projectCreateTarget(item);
+          const canCreate = connected && projectCanCreate(item, hasRealProject);
           return (
           <View className="overflow-hidden rounded-2xl border border-border bg-surface">
             <View className="gap-2 p-4">
@@ -584,10 +594,14 @@ const draftIds = useRemoteStore((state) => state.draftIds);
                     >
                       删除这个项目的离线档案
                     </MenuItem>
-                    <MenuSeparator />
-                    <MenuItem disabled={!connected} onSelect={() => void createSession(item.workspaceId ? { workspaceId: item.workspaceId } : item.cwd ? { cwd: item.cwd } : {})}>
-                      在此项目新建对话
-                    </MenuItem>
+                    {createTarget !== undefined ? (
+                      <>
+                        <MenuSeparator />
+                        <MenuItem disabled={!connected} onSelect={() => void createSession(createTarget)}>
+                          在此项目新建对话
+                        </MenuItem>
+                      </>
+                    ) : null}
                   </MenuContent>
                 </Menu>
               </View>
@@ -616,6 +630,18 @@ const draftIds = useRemoteStore((state) => state.draftIds);
               // translucent surfaces over the wallpaper made every conversation
               // look whiter than the folder it belongs to.
               <View className="border-t border-border">
+                {/* 新建对话：还在文件夹里面，但提到展开后的最上面 —— 以前在列表最底部，
+                    对话一多就得滚到底才看得见。样式和原来一样：整行宽、文字按钮。 */}
+                {canCreate ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={'在项目 ' + item.name + ' 中新建对话'}
+                    onPress={() => void createSession(createTarget)}
+                    className="min-h-12 flex-row items-center justify-center gap-2 border-b border-border px-4 py-3 active:bg-surface"
+                  >
+                    <Text className="text-sm font-medium text-primary">新建对话</Text>
+                  </Pressable>
+                ) : null}
                 {item.sessions.map((row) => {
                   const pendingKind = pendingBySession.get(row.sessionId);
                   const entry = archives[row.sessionId];
@@ -645,11 +671,6 @@ const draftIds = useRemoteStore((state) => state.draftIds);
                     </Pressable>
                   );
                 })}
-                <Pressable accessibilityRole="button" accessibilityLabel={'在项目 ' + item.name + ' 中新建对话'}
-                  disabled={!connected} onPress={() => void createSession(item.workspaceId ? { workspaceId: item.workspaceId } : item.cwd ? { cwd: item.cwd } : {})}
-                  className="min-h-12 flex-row items-center justify-center gap-2 px-4 py-3 active:bg-surface disabled:opacity-50">
-                  <Text className="text-sm font-medium text-primary">新建对话</Text>
-                </Pressable>
               </View>
             ) : null}
           </View>
@@ -669,21 +690,6 @@ const draftIds = useRemoteStore((state) => state.draftIds);
         onClose={() => actions.dismissHostChooser()}
       />
 
-      <View className="border-t border-border bg-surface px-4 pb-3 pt-3">
-        {!connected ? (
-          <Text className="pb-2 text-center text-[11px] text-muted">
-            断线中，连接恢复后可继续操作
-          </Text>
-        ) : null}
-        <AppButton
-          variant="tonal"
-          loading={false}
-          disabled={!connected}
-          onPress={() => void createSession()}
-        >
-          新建会话
-        </AppButton>
-      </View>
     </ScreenFrame>
   );
 }

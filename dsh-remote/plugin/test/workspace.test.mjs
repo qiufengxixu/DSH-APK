@@ -65,6 +65,54 @@ test('an empty host falls back to the first project, a legacy host stays bare', 
   assert.deepEqual(bareCalls, [{}]);
 });
 
+test('a host with no projects and no sessions initializes the default workspace before creating', async () => {
+  const calls = [];
+  let initialized = 0;
+  const ctx = {
+    get: (key) => {
+      if (key === 'workspaceRegistry') return { list: () => [] };
+      if (key === 'workspaceController') {
+        return {
+          initializeDefault: async (signal) => {
+            initialized += 1;
+            assert.equal(typeof signal?.aborted, 'boolean');
+            return { workspace: { workspaceId: 'default-ws', path: 'C:/Documents/deepseek-harness/default-workspace', title: 'default-workspace' } };
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  const bridge = new DshBridge(ctx, {});
+  bridge.controller = {
+    create: async (request) => { calls.push(request); return { sessionId: 'created' }; },
+    list: async () => ({ items: [] }),
+  };
+  await bridge.createSession();
+  assert.equal(initialized, 1);
+  assert.deepEqual(calls, [{ workspaceId: 'default-ws' }]);
+});
+
+test('default workspace initialization is skipped when ineligible or unavailable, leaving the bare request', async () => {
+  for (const initializeDefault of [async () => undefined, async () => { throw new Error('documents lookup failed'); }]) {
+    const calls = [];
+    const ctx = {
+      get: (key) => {
+        if (key === 'workspaceRegistry') return { list: () => [] };
+        if (key === 'workspaceController') return { initializeDefault };
+        return undefined;
+      },
+    };
+    const bridge = new DshBridge(ctx, {});
+    bridge.controller = {
+      create: async (request) => { calls.push(request); return { sessionId: 'created' }; },
+      list: async () => ({ items: [{ sessionId: 'loose' }] }),
+    };
+    await bridge.createSession();
+    assert.deepEqual(calls, [{}]);
+  }
+});
+
 test('unregistered directories and older hosts keep cwd creation, registry errors never silently create ungrouped sessions', async () => {
   for (const registry of [undefined, { resolveByPath: async () => undefined }]) {
     const { bridge, calls } = harness(registry);
